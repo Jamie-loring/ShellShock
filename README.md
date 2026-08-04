@@ -28,7 +28,7 @@ After installation, **reboot** when prompted, then run `~/.config/htb-terminal-s
 
 ## Installation Phases
 
-ShellShock runs through 15 phases automatically:
+ShellShock runs through 17 phases automatically:
 
 | Phase | Description |
 |-------|-------------|
@@ -98,6 +98,7 @@ Installed to `~/go/bin/`, all in PATH automatically:
 ```
 impacket, bloodhound, bloodyAD, mitm6, netexec
 gMSADumper                          # Group Managed Service Account password dumping (~/tools/repos/gMSADumper)
+pypykatz                             # pure-Python mimikatz — parses lsass/memory dumps offline
 pwntools, pycryptodome, scapy        # binary exploitation & crypto
 playwright                           # browser automation (XSS/SSRF challenges)
 flask, paramiko, requests, httpx     # web & networking
@@ -110,7 +111,8 @@ python-dotenv
 **Isolated (pipx):**
 ```
 ldapdomaindump, sprayhound, certipy-ad
-crackmapexec
+coercer                              # PetitPotam/DFSCoerce/PrinterBug-style coercion attacks
+donpapi                              # domain-wide automated DPAPI secret harvesting
 ROPgadget, ropper                    # binary exploitation
 ```
 
@@ -130,7 +132,7 @@ Pre-downloaded to `~/tools/windows/`:
 | Seatbelt.exe | Windows enumeration |
 | Rubeus.exe | Kerberos abuse toolkit |
 | PowerView.ps1 | AD enumeration |
-| Certify.exe | ADCS certificate exploitation |
+| Certify.exe | ADCS certificate exploitation (our Certify-2.0 fork) |
 | PrintSpoofer64.exe | Printer spooler token impersonation |
 | GodPotato-NET4.exe | Potato-family token impersonation |
 | SharpDPAPI.exe | DPAPI credential extraction |
@@ -164,6 +166,7 @@ Responder             # LLMNR/NBT-NS/mDNS poisoner
 enum4linux-ng         # SMB/LDAP enumeration
 PEASS-ng              # Source for linpeas/winpeas updates
 pwndbg                # GDB enhanced features for binary exploitation
+PKINITtools           # Kerberos PKINIT + AD CS relaying, UnPAC-the-hash
 ```
 
 ### Wordlists
@@ -206,6 +209,8 @@ samrdump                # impacket-samrdump
 ```bash
 responder               # Responder.py from ~/tools/repos/
 enum4linux-ng           # enum4linux-ng.py
+gettgtpkinit            # PKINITtools/gettgtpkinit.py
+getnthash               # PKINITtools/getnthash.py
 penelope                # ~/tools/scripts/penelope.py
 linpeas                 # ~/tools/scripts/linpeas.sh
 winpeas                 # ~/tools/scripts/winpeas.exe

@@ -15,7 +15,7 @@ BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
 # Tool directories
-TOOLS_DIR="$HOME/tools"
+TOOLS_DIR="$HOME/tools/repos"
 GO_TOOLS_DIR="$HOME/go/bin"
 
 # Logging

@@ -940,6 +940,8 @@ PYTHON_TOOLS=(
     "python-dotenv"
     # Model Context Protocol SDK (build Claude MCP servers)
     "mcp"
+    # Pure-Python mimikatz — parses lsass/memory dumps, no target execution needed
+    "pypykatz"
 )
 
 log_info "Installing Python tools (system-wide)..."
@@ -1000,6 +1002,10 @@ if command_exists pipx; then
         "ROPgadget"
         "ropper"
         # crackmapexec is EOL — superseded by NetExec (nxc), already installed above
+        # Coercion attacks (PetitPotam/DFSCoerce/PrinterBug/etc in one tool)
+        "coercer"
+        # Domain-wide automated DPAPI secret harvesting
+        "donpapi"
     )
 
     for tool in "${PIPX_TOOLS[@]}"; do
@@ -1052,6 +1058,20 @@ fi
 if [[ -f "$USER_HOME/tools/repos/gMSADumper/gMSADumper.py" ]] && [[ ! -f "/usr/local/bin/gMSADumper" ]]; then
     ln -sf "$USER_HOME/tools/repos/gMSADumper/gMSADumper.py" /usr/local/bin/gMSADumper
     chmod +x /usr/local/bin/gMSADumper
+fi
+
+# PKINITtools — Kerberos PKINIT + AD CS relaying (UnPAC-the-hash, completes the certipy-ad story)
+log_info "Installing PKINITtools..."
+if [[ -d "$USER_HOME/tools/repos/PKINITtools" ]]; then
+    log_skip "PKINITtools already cloned"
+else
+    if safe_clone "https://github.com/dirkjanm/PKINITtools.git" "$USER_HOME/tools/repos/PKINITtools" "PKINITtools"; then
+        pip3 install --break-system-packages -r "$USER_HOME/tools/repos/PKINITtools/requirements.txt" 2>&1 | tee -a "$LOG_FILE" || \
+            log_warn "PKINITtools requirements install had issues (non-critical)"
+        log_success "PKINITtools installed"
+    else
+        log_warn "Failed to clone PKINITtools (non-critical)"
+    fi
 fi
 
 # ============================================
@@ -1166,36 +1186,6 @@ else
 fi
 
 # Symlink SecLists to wordlists
-
-# Create quick-access wordlist symlinks for common fuzzing tasks
-log_info "Creating wordlist quick-access symlinks..."
-SECLISTS_PATH="$USER_HOME/tools/repos/SecLists"
-
-# Directory/file fuzzing
-ln -sf "$SECLISTS_PATH/Discovery/Web-Content/common.txt" "$USER_HOME/wordlists/common-dirs.txt"
-ln -sf "$SECLISTS_PATH/Discovery/Web-Content/big.txt" "$USER_HOME/wordlists/big-dirs.txt"
-ln -sf "$SECLISTS_PATH/Discovery/Web-Content/raft-medium-directories.txt" "$USER_HOME/wordlists/medium-dirs.txt"
-ln -sf "$SECLISTS_PATH/Discovery/Web-Content/DirBuster-2007_directory-list-2.3-medium.txt" "$USER_HOME/wordlists/dirbuster-medium.txt"
-ln -sf "$SECLISTS_PATH/Discovery/Web-Content/DirBuster-2007_directory-list-2.3-small.txt" "$USER_HOME/wordlists/dirbuster-small.txt"
-
-# Parameter fuzzing
-ln -sf "$SECLISTS_PATH/Discovery/Web-Content/burp-parameter-names.txt" "$USER_HOME/wordlists/params.txt"
-
-# Subdomain enumeration
-if [[ -f "$SECLISTS_PATH/Discovery/DNS/subdomains-top1million-5000.txt" ]]; then
-    ln -sf "$SECLISTS_PATH/Discovery/DNS/subdomains-top1million-5000.txt" "$USER_HOME/wordlists/subdomains-5k.txt"
-fi
-if [[ -f "$SECLISTS_PATH/Discovery/DNS/subdomains-top1million-20000.txt" ]]; then
-    ln -sf "$SECLISTS_PATH/Discovery/DNS/subdomains-top1million-20000.txt" "$USER_HOME/wordlists/subdomains-20k.txt"
-fi
-
-# VHost fuzzing
-if [[ -f "$SECLISTS_PATH/Discovery/DNS/namelist.txt" ]]; then
-    ln -sf "$SECLISTS_PATH/Discovery/DNS/namelist.txt" "$USER_HOME/wordlists/vhosts.txt"
-fi
-
-chown -h "$USERNAME":"$USERNAME" "$USER_HOME/wordlists"/*.txt 2>/dev/null || true
-log_success "Wordlist quick-access symlinks created"
 
 # Create quick-access wordlist symlinks for common fuzzing tasks
 log_info "Creating wordlist quick-access symlinks..."
@@ -1532,9 +1522,10 @@ else
 fi
 
 # Certify.exe — ADCS (Active Directory Certificate Services) exploitation
+# Pulled from our own fork (Jamie-loring/Certify-2.0) rather than the generic Ghostpack build
 if [[ ! -f "Certify.exe" ]]; then
-    log_info "Downloading Certify.exe..."
-    if wget -q https://github.com/r3motecontrol/Ghostpack-CompiledBinaries/raw/master/Certify.exe -O Certify.exe 2>&1 | tee -a "$LOG_FILE" && [[ -s "Certify.exe" ]]; then
+    log_info "Downloading Certify.exe (Certify-2.0 fork)..."
+    if wget -q https://raw.githubusercontent.com/Jamie-loring/Certify-2.0/main/Certify.exe -O Certify.exe 2>&1 | tee -a "$LOG_FILE" && [[ -s "Certify.exe" ]]; then
         log_success "Certify.exe downloaded"
     else
         rm -f Certify.exe
@@ -1656,6 +1647,8 @@ alias samrdump='impacket-samrdump'
 # ============================================
 alias responder='cd ~/tools/repos/Responder && python3 Responder.py'
 alias enum4linux-ng='~/tools/repos/enum4linux-ng/enum4linux-ng.py'
+alias gettgtpkinit='python3 ~/tools/repos/PKINITtools/gettgtpkinit.py'
+alias getnthash='python3 ~/tools/repos/PKINITtools/getnthash.py'
 alias penelope='~/tools/scripts/penelope.py'
 alias linpeas='~/tools/scripts/linpeas.sh'
 alias winpeas='~/tools/scripts/winpeas.exe'
@@ -2157,6 +2150,10 @@ cat > "$DOCS_DIR/TOOLS.txt" << 'EOFDOC'
 - certipy-ad - Active Directory Certificate Services exploitation
 - sprayhound - Password spraying
 - kerbrute - Kerberos user enumeration
+- pypykatz - Pure-Python mimikatz (parses lsass/memory dumps offline)
+- coercer - Automates PetitPotam/DFSCoerce/PrinterBug-style coercion attacks
+- donpapi - Domain-wide automated DPAPI secret harvesting
+- PKINITtools - Kerberos PKINIT + AD CS relaying, UnPAC-the-hash (~/tools/repos/PKINITtools)
 
 ## NETWORK TOOLS
 
@@ -2206,7 +2203,6 @@ cat > "$DOCS_DIR/TOOLS.txt" << 'EOFDOC'
 - penelope - Advanced reverse shell handler
 - ROPgadget - ROP chain builder
 - ropper - ROP chain finder
-- crackmapexec - Network exploitation framework
 
 ## BINARY EXPLOITATION
 
@@ -2238,7 +2234,7 @@ Located in ~/tools/windows/:
 - Seatbelt.exe - Windows host enumeration
 - Rubeus.exe - Kerberos abuse toolkit
 - PowerView.ps1 - Active Directory enumeration
-- Certify.exe - ADCS certificate exploitation
+- Certify.exe - ADCS certificate exploitation (our Certify-2.0 fork)
 - KrbRelayUp.exe - Kerberos relay privilege escalation
 - PrintSpoofer64.exe - Printer spooler privilege escalation
 - GodPotato.exe - Token impersonation / potato attack
@@ -2252,6 +2248,8 @@ Some tools have quick-access shortcuts:
 ```bash
 responder              # ~/tools/repos/Responder/Responder.py
 enum4linux-ng          # ~/tools/repos/enum4linux-ng/enum4linux-ng.py
+gettgtpkinit           # ~/tools/repos/PKINITtools/gettgtpkinit.py
+getnthash              # ~/tools/repos/PKINITtools/getnthash.py
 penelope               # ~/tools/scripts/penelope.py
 linpeas                # ~/tools/scripts/linpeas.sh
 winpeas                # ~/tools/scripts/winpeas.exe
@@ -2265,6 +2263,8 @@ winpeas                # ~/tools/scripts/winpeas.exe
 │   ├── enum4linux-ng/
 │   ├── PEASS-ng/
 │   ├── penelope/
+│   ├── PKINITtools/
+│   ├── pwndbg/
 │   ├── SecLists/
 │   └── PayloadsAllTheThings/
 ├── scripts/            # Quick access scripts
