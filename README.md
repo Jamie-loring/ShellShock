@@ -35,7 +35,7 @@ ShellShock runs through 17 phases automatically:
 | 1 | System preparation, time sync (chrony), package updates |
 | 2 | VirtualBox Guest Additions (auto-detected) |
 | 3 | Core packages (~50 packages) |
-| 4 | User account creation, sudo config, directory structure |
+| 4 | User account creation, sudo config, directory structure, encrypted engagements vault |
 | 5 | Go 1.23.3 installation with system-wide PATH config |
 | 6 | Shell configuration — ZSH removal, Bash with HTB Pwnbox theme |
 | 7 | Python tools (pip + pipx) |
@@ -68,7 +68,8 @@ john, hashcat, hydra, nfs-common, snmp, ftp,
 exploitdb, metasploit-framework,
 smbclient, cifs-utils,
 mingw-w64, osslsigncode,             # cross-compilation + PE authenticode signing
-pass                                 # GPG-encrypted credential storage
+pass,                                 # GPG-encrypted credential storage
+gocryptfs                            # encrypted-at-rest ~/engagements vault
 ```
 
 ### Go Security Tools (1.23.3)
@@ -219,11 +220,21 @@ john                    # /usr/sbin/john (mapped to PATH)
 
 ### HTB Workflow
 
+`~/engagements` is a [gocryptfs](https://github.com/rfjakob/gocryptfs)-encrypted vault, not a
+plain directory — loot, creds, and hashes are stored as ciphertext in
+`~/.engagements.cipher` and are only readable once unlocked. The vault passphrase
+is set during install (Phase 4) and is never stored, so it's re-entered each session.
+
 ```bash
-htb-new machine         # Create new engagement directory structure
-htb machine             # Navigate to engagement directory
-htb-list                # List all engagements
+unlock-engagements       # Unlock the vault (prompts for passphrase) — run first each session
+lock-engagements         # Lock (unmount) the vault when done
+htb-new machine          # Create new engagement directory structure
+htb machine              # Navigate to engagement directory
+htb-list                 # List all engagements
 ```
+
+`htb-new`, `htb`, and `htb-list` all refuse to run while the vault is locked, so
+engagement data can't accidentally land as plaintext on the underlying filesystem.
 
 Auto-creates:
 ```
@@ -380,7 +391,8 @@ Creates an "HTB Pwnbox" terminal profile with:
 
 ```
 ~/
-├── engagements/              # Pentest engagement directories
+├── engagements/              # Pentest engagement directories (gocryptfs mountpoint — encrypted at rest)
+├── .engagements.cipher/      # Ciphertext store for the engagements vault
 ├── tools/
 │   ├── repos/                # Git clones (SecLists, PEASS, PayloadsAllTheThings, penelope)
 │   ├── scripts/              # Quick-access scripts (linpeas, winpeas, penelope)
@@ -451,6 +463,12 @@ ShellShock won't reinstall what's already there:
 ---
 
 ## Changelog
+
+### Unreleased
+* `~/engagements` is now a gocryptfs-encrypted vault (encryption at rest for loot/creds/hashes) instead of a plain directory; ciphertext lives in `~/.engagements.cipher`
+* Added `unlock-engagements` / `lock-engagements` shell functions; `htb-new`, `htb`, and `htb-list` now refuse to run while the vault is locked
+* Added `gocryptfs` to CORE_PACKAGES
+* Updated default `CLAUDE.md` template, generated `HTB-WORKFLOW.txt` docs, and install-complete banner to reflect the vault workflow
 
 ### v3 (May 2026)
 * Added `osslsigncode` to CORE_PACKAGES for PE authenticode signing

@@ -532,7 +532,7 @@ CORE_PACKAGES=(
     # Essential
     "curl" "wget" "git" "vim" "nano" "unzip" "p7zip-full" "software-properties-common"
     "apt-transport-https" "ca-certificates" "gnupg" "lsb-release"
-    "pass"
+    "pass" "gocryptfs"
 
     # Dependencies for Python modules (aioquic, cryptography, etc.)
     "libssl-dev" "python3-dev" "libffi-dev" "libxml2-dev" "libxslt1-dev" "libjpeg-dev" "libpq-dev"
@@ -656,11 +656,33 @@ fi
 
 # Create directory structure
 log_info "Creating directory structure..."
-mkdir -p "$USER_HOME"/{tools/{repos,scripts,windows},engagements,wordlists,.config,Desktop}
+mkdir -p "$USER_HOME"/{tools/{repos,scripts,windows},.engagements.cipher,engagements,wordlists,.config,Desktop}
 
 # Set ownership immediately
 chown -R "$USERNAME":"$USERNAME" "$USER_HOME"
 log_success "Set ownership of $USER_HOME to $USERNAME"
+
+# ============================================
+# ENCRYPTION AT REST: engagements vault (gocryptfs)
+# ============================================
+# ~/engagements holds loot/creds/hashes for live engagements, so it's kept as a
+# gocryptfs-encrypted vault: ciphertext lives in ~/.engagements.cipher, and
+# ~/engagements is only a mountpoint (empty unless unlocked). The passphrase is
+# never stored, so it must be entered each session via `unlock-engagements`.
+ENGAGEMENTS_CIPHER="$USER_HOME/.engagements.cipher"
+
+if [[ -f "$ENGAGEMENTS_CIPHER/gocryptfs.conf" ]]; then
+    log_skip "Engagements vault already initialized"
+else
+    log_info "Setting up encrypted vault for engagement data (gocryptfs)"
+    echo -e "${YELLOW}Engagement data (loot, creds, hashes) will be encrypted at rest.${NC}"
+    echo -e "${YELLOW}Choose a vault passphrase now — you'll re-enter it each session via 'unlock-engagements'.${NC}"
+    if sudo -u "$USERNAME" gocryptfs -init "$ENGAGEMENTS_CIPHER"; then
+        log_success "Initialized encrypted engagements vault at $ENGAGEMENTS_CIPHER"
+    else
+        log_error "gocryptfs -init failed — engagements/ will remain UNENCRYPTED. Run 'gocryptfs -init ~/.engagements.cipher' manually to fix."
+    fi
+fi
 
 # ============================================
 # PHASE 5: GO INSTALLATION
@@ -1661,9 +1683,32 @@ alias rustscan='rustscan'
 # HTB WORKFLOW
 # ============================================
 export HTB_ENGAGEMENTS="$HOME/engagements"
+export HTB_ENGAGEMENTS_CIPHER="$HOME/.engagements.cipher"
+
+# Unlock the encrypted engagements vault (prompts for passphrase)
+unlock-engagements() {
+    if mountpoint -q "$HTB_ENGAGEMENTS"; then
+        echo "Engagements vault already unlocked."
+        return 0
+    fi
+    gocryptfs "$HTB_ENGAGEMENTS_CIPHER" "$HTB_ENGAGEMENTS"
+}
+
+# Lock (unmount) the encrypted engagements vault
+lock-engagements() {
+    if mountpoint -q "$HTB_ENGAGEMENTS"; then
+        fusermount -u "$HTB_ENGAGEMENTS" && echo "Engagements vault locked."
+    else
+        echo "Engagements vault is not unlocked."
+    fi
+}
 
 # Create new HTB engagement directory
 htb-new() {
+    if ! mountpoint -q "$HTB_ENGAGEMENTS"; then
+        echo "Engagements vault is locked. Run 'unlock-engagements' first."
+        return 1
+    fi
     if [[ -z "$1" ]]; then
         echo "Usage: htb-new <machine-name>"
         return 1
@@ -1677,6 +1722,10 @@ htb-new() {
 
 # Quick navigate to engagement
 htb() {
+    if ! mountpoint -q "$HTB_ENGAGEMENTS"; then
+        echo "Engagements vault is locked. Run 'unlock-engagements' first."
+        return 1
+    fi
     if [[ -z "$1" ]]; then
         cd "$HTB_ENGAGEMENTS"
     else
@@ -1686,6 +1735,10 @@ htb() {
 
 # List all engagements
 htb-list() {
+    if ! mountpoint -q "$HTB_ENGAGEMENTS"; then
+        echo "Engagements vault is locked. Run 'unlock-engagements' first."
+        return 1
+    fi
     ls -1 "$HTB_ENGAGEMENTS" 2>/dev/null || echo "No engagements yet"
 }
 
@@ -1989,10 +2042,21 @@ cat > "$DOCS_DIR/HTB-WORKFLOW.txt" << 'EOFDOC'
 
 ## HTB ENGAGEMENT FUNCTIONS
 ```bash
+unlock-engagements    # Unlock the encrypted ~/engagements vault (prompts for passphrase)
+lock-engagements      # Lock (unmount) the vault when you're done
 htb-new <machine>     # Create new engagement structure
 htb <machine>         # Navigate to engagement directory
 htb-list              # List all engagements
 ```
+
+## ENCRYPTION AT REST
+
+`~/engagements` is a gocryptfs-encrypted vault, not a plain directory. Loot, creds,
+and hashes are stored as ciphertext in `~/.engagements.cipher` and only readable
+once mounted. Run `unlock-engagements` at the start of each session (you'll be
+prompted for the passphrase set during install) — `htb-new`, `htb`, and `htb-list`
+all refuse to run while the vault is locked, so nothing gets written as plaintext.
+Run `lock-engagements` when you're done to unmount it again.
 
 ## DIRECTORY STRUCTURE
 
@@ -2020,24 +2084,30 @@ smbserve share .        # Start SMB server sharing current directory
 
 ## WORKFLOW EXAMPLE
 ```bash
-# 1. Create new engagement
+# 1. Unlock the vault (once per session)
+unlock-engagements
+
+# 2. Create new engagement
 htb-new example
 
-# 2. Navigate to it (auto-created)
+# 3. Navigate to it (auto-created)
 cd ~/engagements/example
 
-# 3. Initial scan
+# 4. Initial scan
 portscan 10.10.10.50 | tee nmap/quick.txt
 
-# 4. Full enumeration
+# 5. Full enumeration
 nmap -sCV -p- 10.10.10.50 -oA nmap/full
 
-# 5. Start serving tools
+# 6. Start serving tools
 cd www
 serve 8000
 
-# 6. Store credentials as you find them
+# 7. Store credentials as you find them
 echo "admin:P@ssw0rd" >> ../loot/creds.txt
+
+# 8. When done, lock the vault
+lock-engagements
 ```
 
 ---
@@ -3058,9 +3128,11 @@ Claude can freely read, edit, and run commands. Always get explicit permission b
 - Deleting engagement data
 
 ## Engagement workflow
+- ~/engagements/ is an encrypted gocryptfs vault (ciphertext in ~/.engagements.cipher) — unlock first: unlock-engagements
 - Create new: htb-new <machine>
 - Navigate: htb <machine>
 - Serve files: cd ~/engagements/<machine>/www && serve 8000
+- Lock when done: lock-engagements
 EOFCLAUDE
     chown "$USERNAME":"$USERNAME" "$USER_HOME/CLAUDE.md"
     log_info "Default CLAUDE.md created at $USER_HOME/CLAUDE.md"
@@ -3108,6 +3180,7 @@ echo -e "  • John the Ripper + Hashcat"
 [[ "$IS_VIRTUALBOX" == "true" ]] && echo -e "  • VirtualBox Guest Additions"
 echo -e "  • Impacket + QoL shortcuts"
 echo -e "  • HTB workflow automation"
+echo -e "  • Encrypted-at-rest engagements vault (gocryptfs)"
 echo -e "  • 70+ pentesting tools"
 echo ""
 echo -e "${CYAN}📖 Documentation & Scripts:${NC}"
@@ -3115,6 +3188,7 @@ echo -e "  ${GREEN}~/Desktop/SHELLSHOCK-DOCS/${NC}"
 echo -e "  ${GREEN}~/Desktop/ShellShock-Scripts/${NC} - Supplemental utilities"
 echo ""
 echo -e "${YELLOW}💡 Quick Start:${NC}"
+echo -e "  ${GREEN}unlock-engagements${NC}    # Unlock the encrypted engagements vault (do this first)"
 echo -e "  ${GREEN}htb-new${NC} machine       # Create HTB engagement"
 echo -e "  ${GREEN}secretsdump${NC}           # No more 'impacket-' prefix!"
 echo -e "  ${GREEN}serve${NC}                 # Quick HTTP server"
