@@ -35,7 +35,7 @@ ShellShock runs through 17 phases automatically:
 | 1 | System preparation, time sync (chrony), package updates |
 | 2 | VirtualBox Guest Additions (auto-detected) |
 | 3 | Core packages (~50 packages) |
-| 4 | User account creation, sudo config, directory structure, encrypted engagements vault |
+| 4 | User account creation, sudo config, directory structure, encryption-at-rest for engagements (whole-disk detection + fallback vault) |
 | 5 | Go 1.23.3 installation with system-wide PATH config |
 | 6 | Shell configuration — ZSH removal, Bash with HTB Pwnbox theme |
 | 7 | Python tools (pip + pipx) |
@@ -220,21 +220,25 @@ john                    # /usr/sbin/john (mapped to PATH)
 
 ### HTB Workflow
 
-`~/engagements` is a [gocryptfs](https://github.com/rfjakob/gocryptfs)-encrypted vault, not a
-plain directory — loot, creds, and hashes are stored as ciphertext in
-`~/.engagements.cipher` and are only readable once unlocked. The vault passphrase
-is set during install (Phase 4) and is never stored, so it's re-entered each session.
+See [Whole-Disk Encryption](#whole-disk-encryption) above — `~/engagements` is
+either already covered by whole-disk LUKS, or (as a fallback) is itself a
+[gocryptfs](https://github.com/rfjakob/gocryptfs)-encrypted vault, readable only
+once unlocked, with ciphertext stored in `~/.engagements.cipher`. The vault
+passphrase (fallback case only) is set during install (Phase 4) and is never
+stored, so it's re-entered each session.
 
 ```bash
-unlock-engagements       # Unlock the vault (prompts for passphrase) — run first each session
+unlock-engagements       # Unlock the vault if one exists (prompts for passphrase) — run first each session
 lock-engagements         # Lock (unmount) the vault when done
 htb-new machine          # Create new engagement directory structure
 htb machine              # Navigate to engagement directory
 htb-list                 # List all engagements
 ```
 
-`htb-new`, `htb`, and `htb-list` all refuse to run while the vault is locked, so
-engagement data can't accidentally land as plaintext on the underlying filesystem.
+`htb-new`, `htb`, and `htb-list` auto-detect whether a fallback vault exists; if
+one does, they refuse to run while it's locked, so engagement data can't
+accidentally land as plaintext on the underlying filesystem. If whole-disk
+encryption is active instead, there's no vault to unlock and they just work.
 
 Auto-creates:
 ```
@@ -391,8 +395,8 @@ Creates an "HTB Pwnbox" terminal profile with:
 
 ```
 ~/
-├── engagements/              # Pentest engagement directories (gocryptfs mountpoint — encrypted at rest)
-├── .engagements.cipher/      # Ciphertext store for the engagements vault
+├── engagements/              # Pentest engagement directories (encrypted at rest — see Whole-Disk Encryption)
+├── .engagements.cipher/      # Fallback vault ciphertext (only present without whole-disk encryption)
 ├── tools/
 │   ├── repos/                # Git clones (SecLists, PEASS, PayloadsAllTheThings, penelope)
 │   ├── scripts/              # Quick-access scripts (linpeas, winpeas, penelope)
@@ -440,6 +444,33 @@ Creates an "HTB Pwnbox" terminal profile with:
 
 ---
 
+## Whole-Disk Encryption
+
+Loot, creds, and hashes deserve real encryption at rest. There are two layers, and
+`install.sh` picks between them automatically:
+
+**Preferred: whole-disk LUKS, set up at OS-install time.** `install.sh` runs
+*after* the OS is already installed, so it can't retrofit encryption onto an
+already-partitioned, already-populated disk — that has to happen during
+partitioning, before any data exists. Use [`autoinstall/preseed-luks.cfg`](autoinstall/preseed-luks.cfg)
+with a Debian/Parrot netinst (classic debian-installer) for guided partitioning
+with encrypted LVM, or pick the equivalent "Erase disk (encrypted)" option if
+your installer is Calamares. One passphrase, entered once at boot — everything
+on disk is covered, transparently, with no extra commands during a session.
+
+**Fallback: per-directory `~/engagements` vault (gocryptfs).** If `install.sh`
+doesn't detect a LUKS/dm-crypt device at install time, it encrypts just
+`~/engagements` instead of leaving it as plaintext — see [HTB Workflow](#htb-workflow)
+below for `unlock-engagements`/`lock-engagements`. This is strictly a fallback:
+it only protects one directory, and it requires unlocking each session, unlike
+real whole-disk encryption.
+
+`htb-new`, `htb`, and `htb-list` auto-detect which case applies, so they behave
+identically either way — no vault, no extra step, when whole-disk encryption
+already has `~/engagements` covered.
+
+---
+
 ## Supported Systems
 
 Tested and optimized for:
@@ -465,10 +496,11 @@ ShellShock won't reinstall what's already there:
 ## Changelog
 
 ### Unreleased
-* `~/engagements` is now a gocryptfs-encrypted vault (encryption at rest for loot/creds/hashes) instead of a plain directory; ciphertext lives in `~/.engagements.cipher`
-* Added `unlock-engagements` / `lock-engagements` shell functions; `htb-new`, `htb`, and `htb-list` now refuse to run while the vault is locked
+* Added transparent whole-disk encryption support: `autoinstall/preseed-luks.cfg` for guided encrypted-LVM partitioning at OS-install time (passphrase deliberately left interactive, not preseeded, since this repo is public)
+* `install.sh` (Phase 4) now detects an existing LUKS/dm-crypt layout; if none is found, `~/engagements` falls back to a gocryptfs-encrypted vault instead of staying plaintext, with ciphertext in `~/.engagements.cipher`
+* Added `unlock-engagements` / `lock-engagements` shell functions; `htb-new`, `htb`, and `htb-list` auto-detect whether a fallback vault exists and refuse to run while it's locked — no-op (zero friction) when whole-disk encryption already covers it
 * Added `gocryptfs` to CORE_PACKAGES
-* Updated default `CLAUDE.md` template, generated `HTB-WORKFLOW.txt` docs, and install-complete banner to reflect the vault workflow
+* Updated default `CLAUDE.md` template, generated `HTB-WORKFLOW.txt` docs, and install-complete banner to reflect the new encryption-at-rest workflow
 
 ### v3 (May 2026)
 * Added `osslsigncode` to CORE_PACKAGES for PE authenticode signing

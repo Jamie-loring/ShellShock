@@ -656,31 +656,48 @@ fi
 
 # Create directory structure
 log_info "Creating directory structure..."
-mkdir -p "$USER_HOME"/{tools/{repos,scripts,windows},.engagements.cipher,engagements,wordlists,.config,Desktop}
+mkdir -p "$USER_HOME"/{tools/{repos,scripts,windows},engagements,wordlists,.config,Desktop}
 
 # Set ownership immediately
 chown -R "$USERNAME":"$USERNAME" "$USER_HOME"
 log_success "Set ownership of $USER_HOME to $USERNAME"
 
 # ============================================
-# ENCRYPTION AT REST: engagements vault (gocryptfs)
+# ENCRYPTION AT REST: engagements
 # ============================================
-# ~/engagements holds loot/creds/hashes for live engagements, so it's kept as a
-# gocryptfs-encrypted vault: ciphertext lives in ~/.engagements.cipher, and
-# ~/engagements is only a mountpoint (empty unless unlocked). The passphrase is
-# never stored, so it must be entered each session via `unlock-engagements`.
+# Whole-disk LUKS encryption (set up at OS-install time — see
+# autoinstall/preseed-luks.cfg) is transparent and covers everything, so it's
+# always preferred. It can't be retrofitted onto an already-installed disk by
+# this script, though, so when it isn't present we fall back to a per-directory
+# gocryptfs vault for ~/engagements (loot/creds/hashes) instead of leaving that
+# data as plaintext. The shell functions in Phase 12 auto-detect which case
+# applies, so `htb-new`/`htb` behave the same either way — no vault, no friction,
+# when whole-disk encryption already has it covered.
 ENGAGEMENTS_CIPHER="$USER_HOME/.engagements.cipher"
 
-if [[ -f "$ENGAGEMENTS_CIPHER/gocryptfs.conf" ]]; then
-    log_skip "Engagements vault already initialized"
+if lsblk -o TYPE -rn 2>/dev/null | grep -qx crypt; then
+    FDE_ACTIVE=true
+    log_success "Whole-disk encryption (LUKS/dm-crypt) detected — engagements/ is already covered, skipping per-directory vault"
 else
-    log_info "Setting up encrypted vault for engagement data (gocryptfs)"
-    echo -e "${YELLOW}Engagement data (loot, creds, hashes) will be encrypted at rest.${NC}"
-    echo -e "${YELLOW}Choose a vault passphrase now — you'll re-enter it each session via 'unlock-engagements'.${NC}"
-    if sudo -u "$USERNAME" gocryptfs -init "$ENGAGEMENTS_CIPHER"; then
-        log_success "Initialized encrypted engagements vault at $ENGAGEMENTS_CIPHER"
+    FDE_ACTIVE=false
+    log_warn "No whole-disk encryption detected on this system."
+    log_warn "ShellShock can't retrofit whole-disk encryption onto an existing install — for that, reinstall the OS using autoinstall/preseed-luks.cfg (see README)."
+    log_info "Falling back to a per-directory encrypted vault for ~/engagements"
+
+    mkdir -p "$ENGAGEMENTS_CIPHER"
+    chown "$USERNAME":"$USERNAME" "$ENGAGEMENTS_CIPHER"
+
+    if [[ -f "$ENGAGEMENTS_CIPHER/gocryptfs.conf" ]]; then
+        log_skip "Engagements vault already initialized"
     else
-        log_error "gocryptfs -init failed — engagements/ will remain UNENCRYPTED. Run 'gocryptfs -init ~/.engagements.cipher' manually to fix."
+        log_info "Setting up encrypted vault for engagement data (gocryptfs)"
+        echo -e "${YELLOW}Engagement data (loot, creds, hashes) will be encrypted at rest.${NC}"
+        echo -e "${YELLOW}Choose a vault passphrase now — you'll re-enter it each session via 'unlock-engagements'.${NC}"
+        if sudo -u "$USERNAME" gocryptfs -init "$ENGAGEMENTS_CIPHER"; then
+            log_success "Initialized encrypted engagements vault at $ENGAGEMENTS_CIPHER"
+        else
+            log_error "gocryptfs -init failed — engagements/ will remain UNENCRYPTED. Run 'gocryptfs -init ~/.engagements.cipher' manually to fix."
+        fi
     fi
 fi
 
@@ -1685,8 +1702,25 @@ alias rustscan='rustscan'
 export HTB_ENGAGEMENTS="$HOME/engagements"
 export HTB_ENGAGEMENTS_CIPHER="$HOME/.engagements.cipher"
 
-# Unlock the encrypted engagements vault (prompts for passphrase)
+# A per-directory vault only exists as a fallback for systems without whole-disk
+# encryption (see Phase 4) — these helpers auto-detect which case applies, so
+# htb-new/htb/htb-list work with zero friction when whole-disk crypto already
+# has ~/engagements covered.
+_engagements_vault_exists() {
+    [[ -f "$HTB_ENGAGEMENTS_CIPHER/gocryptfs.conf" ]]
+}
+
+_engagements_ready() {
+    ! _engagements_vault_exists || mountpoint -q "$HTB_ENGAGEMENTS"
+}
+
+# Unlock the encrypted engagements vault (prompts for passphrase); no-op if
+# this system relies on whole-disk encryption instead
 unlock-engagements() {
+    if ! _engagements_vault_exists; then
+        echo "No per-directory vault on this system (already whole-disk encrypted)."
+        return 0
+    fi
     if mountpoint -q "$HTB_ENGAGEMENTS"; then
         echo "Engagements vault already unlocked."
         return 0
@@ -1696,6 +1730,10 @@ unlock-engagements() {
 
 # Lock (unmount) the encrypted engagements vault
 lock-engagements() {
+    if ! _engagements_vault_exists; then
+        echo "No per-directory vault on this system (already whole-disk encrypted)."
+        return 0
+    fi
     if mountpoint -q "$HTB_ENGAGEMENTS"; then
         fusermount -u "$HTB_ENGAGEMENTS" && echo "Engagements vault locked."
     else
@@ -1705,7 +1743,7 @@ lock-engagements() {
 
 # Create new HTB engagement directory
 htb-new() {
-    if ! mountpoint -q "$HTB_ENGAGEMENTS"; then
+    if ! _engagements_ready; then
         echo "Engagements vault is locked. Run 'unlock-engagements' first."
         return 1
     fi
@@ -1722,7 +1760,7 @@ htb-new() {
 
 # Quick navigate to engagement
 htb() {
-    if ! mountpoint -q "$HTB_ENGAGEMENTS"; then
+    if ! _engagements_ready; then
         echo "Engagements vault is locked. Run 'unlock-engagements' first."
         return 1
     fi
@@ -1735,7 +1773,7 @@ htb() {
 
 # List all engagements
 htb-list() {
-    if ! mountpoint -q "$HTB_ENGAGEMENTS"; then
+    if ! _engagements_ready; then
         echo "Engagements vault is locked. Run 'unlock-engagements' first."
         return 1
     fi
@@ -2051,12 +2089,20 @@ htb-list              # List all engagements
 
 ## ENCRYPTION AT REST
 
-`~/engagements` is a gocryptfs-encrypted vault, not a plain directory. Loot, creds,
-and hashes are stored as ciphertext in `~/.engagements.cipher` and only readable
-once mounted. Run `unlock-engagements` at the start of each session (you'll be
-prompted for the passphrase set during install) — `htb-new`, `htb`, and `htb-list`
-all refuse to run while the vault is locked, so nothing gets written as plaintext.
-Run `lock-engagements` when you're done to unmount it again.
+`~/engagements` (loot, creds, hashes) is always encrypted at rest, one of two ways:
+
+- Whole-disk LUKS, set up at OS-install time (see autoinstall/preseed-luks.cfg
+  in the repo). Transparent — nothing to unlock, it's covered by your boot
+  passphrase. This is what install.sh detected on this box if the lines above
+  say "Whole-disk encryption ... detected".
+- Otherwise, a gocryptfs-encrypted vault just for ~/engagements, ciphertext in
+  ~/.engagements.cipher. Run `unlock-engagements` at the start of each session
+  (prompted for the passphrase set during install) — `htb-new`, `htb`, and
+  `htb-list` refuse to run while it's locked, so nothing gets written as
+  plaintext. Run `lock-engagements` when you're done to unmount it again.
+
+Either way, `unlock-engagements`/`lock-engagements`/`htb-new`/`htb`/`htb-list`
+are safe to run — they auto-detect which case applies.
 
 ## DIRECTORY STRUCTURE
 
@@ -3128,11 +3174,11 @@ Claude can freely read, edit, and run commands. Always get explicit permission b
 - Deleting engagement data
 
 ## Engagement workflow
-- ~/engagements/ is an encrypted gocryptfs vault (ciphertext in ~/.engagements.cipher) — unlock first: unlock-engagements
+- ~/engagements/ is encrypted at rest (whole-disk LUKS, or a gocryptfs vault as fallback — run `unlock-engagements` first; it's a no-op if whole-disk encryption already covers it)
 - Create new: htb-new <machine>
 - Navigate: htb <machine>
 - Serve files: cd ~/engagements/<machine>/www && serve 8000
-- Lock when done: lock-engagements
+- Lock when done: lock-engagements (no-op under whole-disk encryption)
 EOFCLAUDE
     chown "$USERNAME":"$USERNAME" "$USER_HOME/CLAUDE.md"
     log_info "Default CLAUDE.md created at $USER_HOME/CLAUDE.md"
@@ -3180,7 +3226,11 @@ echo -e "  • John the Ripper + Hashcat"
 [[ "$IS_VIRTUALBOX" == "true" ]] && echo -e "  • VirtualBox Guest Additions"
 echo -e "  • Impacket + QoL shortcuts"
 echo -e "  • HTB workflow automation"
-echo -e "  • Encrypted-at-rest engagements vault (gocryptfs)"
+if [[ "$FDE_ACTIVE" == "true" ]]; then
+    echo -e "  • Encrypted-at-rest engagements (whole-disk LUKS detected)"
+else
+    echo -e "  • Encrypted-at-rest engagements vault (gocryptfs fallback — no whole-disk encryption detected)"
+fi
 echo -e "  • 70+ pentesting tools"
 echo ""
 echo -e "${CYAN}📖 Documentation & Scripts:${NC}"
@@ -3188,7 +3238,9 @@ echo -e "  ${GREEN}~/Desktop/SHELLSHOCK-DOCS/${NC}"
 echo -e "  ${GREEN}~/Desktop/ShellShock-Scripts/${NC} - Supplemental utilities"
 echo ""
 echo -e "${YELLOW}💡 Quick Start:${NC}"
-echo -e "  ${GREEN}unlock-engagements${NC}    # Unlock the encrypted engagements vault (do this first)"
+if [[ "$FDE_ACTIVE" != "true" ]]; then
+    echo -e "  ${GREEN}unlock-engagements${NC}    # Unlock the encrypted engagements vault (do this first)"
+fi
 echo -e "  ${GREEN}htb-new${NC} machine       # Create HTB engagement"
 echo -e "  ${GREEN}secretsdump${NC}           # No more 'impacket-' prefix!"
 echo -e "  ${GREEN}serve${NC}                 # Quick HTTP server"
@@ -3197,6 +3249,11 @@ echo -e "${YELLOW}⚠  Post-Install Setup:${NC}"
 echo -e "  ${GREEN}~/.config/htb-terminal-setup.sh${NC}   # Apply HTB Pwnbox terminal colors"
 echo -e "  ${GREEN}shellshock-darkmode.sh${NC} from ShellShock-Scripts (system dark mode)"
 echo ""
+if [[ "$FDE_ACTIVE" != "true" ]]; then
+    echo -e "${YELLOW}⚠  No whole-disk encryption detected:${NC} only ~/engagements is encrypted (gocryptfs fallback)."
+    echo -e "   For real transparent whole-disk encryption, reinstall using ${GREEN}autoinstall/preseed-luks.cfg${NC} (see README)."
+    echo ""
+fi
 
 # Special message if 'user' account was disabled
 if id "user" &>/dev/null && [[ "$USERNAME" != "user" ]]; then
