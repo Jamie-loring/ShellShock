@@ -325,9 +325,13 @@ for pkg in "${MATE_CRITICAL_PACKAGES[@]}"; do
     fi
 done
 
-# Upgrade system packages
-log_info "Upgrading system packages..."
-DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get upgrade -y -qq \
+# Upgrade system packages — full-upgrade (not plain upgrade) so kernel bumps
+# actually land. Kernel updates ship as new package names (e.g.
+# linux-image-7.0.13+parrot7-amd64 vs -7.0.9), which plain `apt-get upgrade`
+# silently keeps back since it never installs/removes packages. full-upgrade
+# is what's needed to stay kernel-current on a fresh install.
+log_info "Upgrading system packages (full-upgrade, kernel included)..."
+DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get full-upgrade -y -qq \
     -o Dpkg::Options::="--force-confdef" \
     -o Dpkg::Options::="--force-confold" \
     --fix-missing 2>&1 | tee -a "$LOG_FILE" || log_warn "Some packages could not be upgraded (mirror issues), continuing..."
