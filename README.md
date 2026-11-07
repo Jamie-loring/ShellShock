@@ -511,7 +511,7 @@ ShellShock won't reinstall what's already there:
 * Added Claude Code CLI installation (Phase 16) with default CLAUDE.md template
 * Added `pass` to CORE_PACKAGES for GPG-encrypted credential storage
 * Added `mcp` (Model Context Protocol Python SDK) to Python tools
-* README: added MCP, Ghost Browser VM, and Claude Code sections
+* README: added MCP and Claude Code sections
 
 ### v2.3 (February 2026)
 * Fixed `end engagement.sh` filename (space → hyphen) via post-clone patch
@@ -544,16 +544,6 @@ The MCP Python SDK (`pip3 install mcp`) ships as part of the ShellShock Python s
 Includes configuration reference, CLAUDE.md guide, persistent memory docs, and ready-to-use example servers (pentest tools wrapper, engagement notes server).
 
 ---
-
----
-
-## Ghost Browser VM
-
-Ghost is a containerised Chromium automation platform for covert web operations.
-
-**Dedicated repo:** [Jamie-loring/ghost-vm](https://github.com/Jamie-loring/ghost-vm)
-
-Includes full source (Dockerfile, API, human-paced interaction layer), deploy instructions, volume backup/restore guide, and API reference.
 
 ---
 
@@ -657,3 +647,4 @@ This script is **100% free** to modify and distribute — but you **cannot charg
 
 **Author:** Jamie Loring
 **Last Updated:** May 2026
+
