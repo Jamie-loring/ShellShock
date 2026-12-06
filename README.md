@@ -464,6 +464,11 @@ Creates an "HTB Pwnbox" terminal profile with:
 * Fallback to v7.1.4 if version detection fails
 * Enables clipboard sharing, drag & drop, shared folders
 
+**Recommended VM settings (Parrot 7.x):**
+* Start from the **Security Edition OVA** (File → Import Appliance). The Hyprland edition needs real GPU acceleration and drops to a fallback shell in VirtualBox.
+* 4 GB+ RAM, 2+ CPUs, EFI on.
+* **Invisible mouse pointer (clicks still work)?** It's a host-side display setting, not the guest: power off and change Settings → Display → Graphics Controller (switching VMSVGA ↔ VBoxSVGA fixed it on a Parrot 7.5 test VM). No in-guest cursor theme or driver change helps.
+
 ---
 
 ## User Account Setup
@@ -539,7 +544,8 @@ ShellShock won't reinstall what's already there:
 * Added: krb5-user, faketime, ntpdate (`clocksync`), xfreerdp, jq, cewl, pngcheck, docker-compose, evil-winrm-py, powerview.py, git-dumper, arjun, uploadserver (`upserve`), volatility3, zsteg, gmpy2, z3-solver
 * Dropped: open-interpreter (no release since Oct 2024), dirb and wfuzz (unmaintained; ffuf/feroxbuster/gobuster cover them)
 * Fixes: `serve` alias overrode the `serve <port>` function; `smbclient` alias shadowed Samba; script died under `set -u` when run directly as root; tools-update.sh exited after its first repo (`((x++))` under `set -e`) and its Go list drifted from install.sh — it now reads `~/.config/shellshock/go-tools.list` and also upgrades pipx tools, gems and pwndbg
-* Desktop (Parrot 7 defaults to KDE): KDE/SDDM is only removed after a MATE session and LightDM are installed and LightDM is set as the display manager; otherwise KDE is left in place
+* Desktop (Parrot 7 defaults to KDE): KDE/SDDM is only removed after a MATE session and LightDM are installed; otherwise KDE is left in place
+* Fixes from the first Parrot 7.5 VM run: LightDM is made the display manager *after* the KDE purge (the alias was left pointing at the purged SDDM → boot to tty); the full MATE core (settings daemon, schemas, icon/cursor themes) is installed when replacing KDE; `~/.local/bin` is put on PATH in `.shellshock_env` (pipx tools and Claude Code were "command not found")
 * Added transparent whole-disk encryption support: `autoinstall/preseed-luks.cfg` for guided encrypted-LVM partitioning at OS-install time (passphrase deliberately left interactive, not preseeded, since this repo is public)
 * `install.sh` (Phase 4) now detects an existing LUKS/dm-crypt layout; if none is found, `~/engagements` falls back to a gocryptfs-encrypted vault instead of staying plaintext, with ciphertext in `~/.engagements.cipher`
 * Added `unlock-engagements` / `lock-engagements` shell functions; `htb-new`, `htb`, and `htb-list` auto-detect whether a fallback vault exists and refuse to run while it's locked — no-op (zero friction) when whole-disk encryption already covers it
