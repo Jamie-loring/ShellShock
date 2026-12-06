@@ -1652,6 +1652,10 @@ export GOROOT=/usr/local/go
 export GOPATH=$HOME/go
 export PATH=$GOROOT/bin:$GOPATH/bin:$PATH
 
+# pipx tools (nxc, certipy, impacket *.py, penelope, ...) and Claude Code live
+# in ~/.local/bin. Don't rely on `pipx ensurepath` having edited the right rc file.
+[[ ":$PATH:" == *":$HOME/.local/bin:"* ]] || export PATH="$HOME/.local/bin:$PATH"
+
 # ============================================
 # IMPACKET SHORTCUTS (no more "impacket-" prefix!)
 # ============================================
