@@ -78,7 +78,7 @@ update_git_repo() {
     
     # Get current and remote commit hashes
     LOCAL=$(git rev-parse @)
-    REMOTE=$(git rev-parse @{u})
+    REMOTE=$(git rev-parse '@{u}')
     
     if [ "$LOCAL" = "$REMOTE" ]; then
         print_success "$repo_name is up to date"
@@ -111,8 +111,8 @@ perform_update() {
     # Stash any local changes
     git stash &>/dev/null
     
-    # Pull latest changes
-    if git pull origin main 2>/dev/null || git pull origin master 2>/dev/null; then
+    # Pull latest changes on whatever branch the clone tracks
+    if git pull --ff-only 2>/dev/null; then
         print_success "Updated $repo_name successfully"
         
         # Check for requirements.txt or setup.py for Python tools
@@ -144,7 +144,9 @@ perform_update() {
 
 update_go_tool() {
     local tool_pkg="$1"
-    local tool_name=$(basename "$tool_pkg")
+    local tool_name
+    tool_name=$(basename "$tool_pkg")
+    [[ "$tool_name" =~ ^v[0-9]+$ ]] && tool_name=$(basename "$(dirname "$tool_pkg")")
     
     print_status "Updating Go tool: $tool_name..."
     
@@ -173,10 +175,10 @@ update_git_tools() {
     
     for repo in "$TOOLS_DIR"/*; do
         if [ -d "$repo/.git" ]; then
-            update_git_repo "$repo"
-            ((updated++))
+            update_git_repo "$repo" || true
+            updated=$((updated + 1))
         else
-            ((skipped++))
+            skipped=$((skipped + 1))
         fi
     done
     
@@ -186,31 +188,41 @@ update_git_tools() {
 
 update_go_tools() {
     print_status "Updating Go-based tools..."
-    
-    # Common pentesting Go tools
-    GO_TOOLS=(
-        "github.com/ffuf/ffuf/v2"
-        "github.com/projectdiscovery/nuclei/v3/cmd/nuclei"
-        "github.com/projectdiscovery/subfinder/v2/cmd/subfinder"
-        "github.com/projectdiscovery/httpx/cmd/httpx"
-        "github.com/projectdiscovery/katana/cmd/katana"
-        "github.com/projectdiscovery/naabu/v2/cmd/naabu"
-        "github.com/projectdiscovery/dnsx/cmd/dnsx"
-        "github.com/projectdiscovery/notify/cmd/notify"
-        "github.com/tomnomnom/assetfinder"
-        "github.com/tomnomnom/waybackurls"
-        "github.com/tomnomnom/gf"
-        "github.com/tomnomnom/httprobe"
-        "github.com/lc/gau/v2/cmd/gau"
-        "github.com/hakluke/hakrawler"
-        "github.com/glebarez/cero"
-    )
-    
+
+    export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"
+
+    # install.sh writes the authoritative list here ("<binary> <module path>"),
+    # so the updater always matches what was actually installed.
+    local manifest="$HOME/.config/shellshock/go-tools.list"
+    local GO_TOOLS=()
+    if [[ -f "$manifest" ]]; then
+        while read -r _name pkg; do
+            [[ -n "$pkg" ]] && GO_TOOLS+=("$pkg")
+        done < "$manifest"
+    else
+        print_warning "$manifest not found — using built-in list"
+        GO_TOOLS=(
+            "github.com/projectdiscovery/httpx/cmd/httpx"
+            "github.com/projectdiscovery/subfinder/v2/cmd/subfinder"
+            "github.com/projectdiscovery/dnsx/cmd/dnsx"
+            "github.com/projectdiscovery/nuclei/v3/cmd/nuclei"
+            "github.com/ffuf/ffuf/v2"
+            "github.com/OJ/gobuster/v3"
+            "github.com/ropnop/kerbrute"
+            "github.com/jpillora/chisel"
+            "github.com/projectdiscovery/interactsh/cmd/interactsh-client"
+            "github.com/projectdiscovery/katana/cmd/katana"
+            "github.com/projectdiscovery/naabu/v2/cmd/naabu"
+            "github.com/tomnomnom/gf"
+            "github.com/tomnomnom/anew"
+        )
+    fi
+
     for tool in "${GO_TOOLS[@]}"; do
         if [ "$AUTO_UPDATE" = "true" ]; then
             update_go_tool "$tool"
         else
-            read -p "Update $(basename $tool)? [y/N] " -n 1 -r
+            read -p "Update $(basename "$tool")? [y/N] " -n 1 -r
             echo
             if [[ $REPLY =~ ^[Yy]$ ]]; then
                 update_go_tool "$tool"
@@ -219,8 +231,32 @@ update_go_tools() {
     done
 }
 
+update_pipx_tools() {
+    if command -v pipx &>/dev/null; then
+        print_status "Upgrading pipx tools (netexec, certipy-ad, impacket, ...)..."
+        pipx upgrade-all 2>&1 | tee -a "$LOG_FILE" >/dev/null \
+            && print_success "pipx tools upgraded" || print_error "Some pipx upgrades failed (see $LOG_FILE)"
+    fi
+}
+
+update_gems() {
+    print_status "Updating Ruby gems (evil-winrm, one_gadget, haiti-hash, zsteg)..."
+    sudo gem update --no-document evil-winrm one_gadget haiti-hash zsteg &>/dev/null \
+        && print_success "Gems updated" || print_error "Gem update failed"
+}
+
 update_specific_tools() {
     print_status "Updating specific tools with custom update procedures..."
+
+    update_pipx_tools
+    update_gems
+
+    # pwndbg — re-running the official installer upgrades it in place
+    if command -v pwndbg &>/dev/null; then
+        print_status "Updating pwndbg..."
+        curl --proto '=https' --tlsv1.2 -LsSf https://install.pwndbg.re | sudo sh -s -- -t pwndbg-gdb &>/dev/null \
+            && print_success "pwndbg updated" || print_error "Failed to update pwndbg"
+    fi
     
     # Update nuclei templates
     if command -v nuclei &>/dev/null; then
@@ -252,7 +288,7 @@ show_menu() {
     echo "╠════════════════════════════════════════╣"
     echo "║  1) Update all Git repositories        ║"
     echo "║  2) Update all Go tools                ║"
-    echo "║  3) Update specific tools              ║"
+    echo "║  3) Update pipx/gems/nuclei/msf/...    ║"
     echo "║  4) Update everything (auto)           ║"
     echo "║  5) Exit                               ║"
     echo "╚════════════════════════════════════════╝"
@@ -277,7 +313,7 @@ main() {
                 update_git_tools
                 exit 0
                 ;;
-            -go|--go-only)
+            -go|--go|--go-only)
                 update_go_tools
                 exit 0
                 ;;
@@ -292,7 +328,7 @@ main() {
                 echo "  -a, --auto        Auto-update all tools without prompts"
                 echo "  -g, --git-only    Update only Git repositories"
                 echo "  --go-only         Update only Go tools"
-                echo "  -s, --specific    Update specific tools (nuclei, msf, etc.)"
+                echo "  -s, --specific    Update pipx tools, gems, pwndbg, nuclei templates, msf, searchsploit"
                 echo "  -h, --help        Show this help message"
                 echo
                 exit 0
