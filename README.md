@@ -36,12 +36,12 @@ ShellShock runs through 17 phases automatically:
 | 2 | VirtualBox Guest Additions (auto-detected) |
 | 3 | Core packages (~50 packages) |
 | 4 | User account creation, sudo config, directory structure, encryption-at-rest for engagements (whole-disk detection + fallback vault) |
-| 5 | Go 1.23.3 installation with system-wide PATH config |
+| 5 | Latest stable Go (auto-detected, upgrades old installs) with system-wide PATH config |
 | 6 | Shell configuration — ZSH removal, Bash with HTB Pwnbox theme |
-| 7 | Python tools (pip + pipx) |
+| 7 | Python libraries (pip) + CLI tools (pipx, isolated) |
 | 8 | Ruby tools (gem) |
 | 9 | Go security tools |
-| 10 | Repositories, wordlists, quick-access scripts |
+| 10 | Repositories, wordlists, target-side binaries, ligolo-ng, BloodHound CE CLI, pwndbg/GEF |
 | 11 | Windows binaries |
 | 12 | Custom environment file (~/.shellshock_env) with all aliases |
 | 13 | Documentation & supplemental scripts |
@@ -62,17 +62,21 @@ build-essential, gcc, g++, make, cmake, pkg-config,
 python3, python3-pip, python3-venv, pipx,
 ruby, ruby-dev,
 nmap, masscan, netcat-traditional, socat, tcpdump, wireshark, tshark,
-dnsutils, whois, host, ldap-utils, openssl,
-nikto, dirb, wfuzz, sqlmap,
+dnsutils, whois, host, ldap-utils, openssl, jq,
+krb5-user, faketime, ntpsec-ntpdate,  # Kerberos client + clock-skew fixes
+nikto, sqlmap, whatweb, cewl,
+binwalk, steghide, foremost, exiftool, pngcheck,
+docker.io, docker-compose,           # BloodHound CE runs in Docker
 john, hashcat, hydra, nfs-common, snmp, ftp,
 exploitdb, metasploit-framework,
-smbclient, cifs-utils,
+smbclient, cifs-utils, freerdp3-x11,   # optional: installed when the repos carry them
+seclists, wordlists, rustscan, wpscan, burpsuite,
 mingw-w64, osslsigncode,             # cross-compilation + PE authenticode signing
 pass,                                 # GPG-encrypted credential storage
 gocryptfs                            # encrypted-at-rest ~/engagements vault
 ```
 
-### Go Security Tools (1.23.3)
+### Go Security Tools
 
 Installed to `~/go/bin/`, all in PATH automatically:
 
@@ -86,7 +90,6 @@ Installed to `~/go/bin/`, all in PATH automatically:
 | gobuster | Directory/DNS/vhost brute-forcing |
 | kerbrute | Kerberos brute-forcing |
 | chisel | TCP/UDP tunneling over HTTP |
-| ligolo-ng | Tunneling/pivoting proxy |
 | interactsh-client | OOB interaction detection (free Burp Collaborator) |
 | katana | Web crawler (JS-aware, ProjectDiscovery) |
 | naabu | Fast port scanner (ProjectDiscovery suite) |
@@ -95,33 +98,54 @@ Installed to `~/go/bin/`, all in PATH automatically:
 
 ### Python Tools
 
-**System-wide (pip3):**
+**Libraries (system-wide pip3)** — importable by plain `python3` for exploit PoCs:
 ```
-impacket, bloodhound, bloodyAD, mitm6, netexec
-gMSADumper                          # Group Managed Service Account password dumping (~/tools/repos/gMSADumper)
-pypykatz                             # pure-Python mimikatz — parses lsass/memory dumps offline
-pwntools, pycryptodome, scapy        # binary exploitation & crypto
+impacket, minikerberos, ldap3        # AD protocol libraries (also used by PKINITtools/gMSADumper)
+pwntools                             # binary exploitation
+pycryptodome, gmpy2, z3-solver       # crypto challenges
+scapy                                # packet crafting
+flask, paramiko, requests, PyJWT, beautifulsoup4, lxml, pyOpenSSL, python-dotenv
 playwright                           # browser automation (XSS/SSRF challenges)
-flask, paramiko, requests, httpx     # web & networking
-PyJWT, pyOpenSSL, beautifulsoup4     # auth & parsing
 mcp                                  # Model Context Protocol SDK
-open-interpreter                     # LLM-powered code execution agent
-python-dotenv
 ```
 
-**Isolated (pipx):**
+**CLI tools (pipx, one isolated venv each)** — these pin their own dependency
+versions (NetExec uses a forked impacket, for instance), so installing them into
+the system interpreter made them fight each other and Parrot's python3-* packages:
 ```
-ldapdomaindump, sprayhound, certipy-ad
-coercer                              # PetitPotam/DFSCoerce/PrinterBug-style coercion attacks
-donpapi                              # domain-wide automated DPAPI secret harvesting
-ROPgadget, ropper                    # binary exploitation
+netexec (nxc)                        # crackmapexec successor (from git, per upstream docs)
+impacket                             # secretsdump.py, GetUserSPNs.py, ... (aliased without prefix)
+certipy-ad, bloodyAD, ldapdomaindump, sprayhound, mitm6, coercer, donpapi, pypykatz
+bloodhound-ce                        # bloodhound-ce-python — collector for BloodHound CE
+powerview                            # powerview.py — PowerView over LDAP from Linux
+evil-winrm-py                        # Python WinRM shell (NTLM/PtH/Kerberos)
+enum4linux-ng                        # SMB/LDAP enumeration
+penelope-shell-handler               # penelope reverse shell handler
+uploadserver, git-dumper, arjun
+ROPgadget, ropper, volatility3
 ```
+
+Cloned helpers: `gMSADumper`, `PKINITtools` (in `~/tools/repos/`, run via aliases).
 
 ### Ruby Tools
 
 ```
-evil-winrm, one_gadget, haiti-hash
+evil-winrm, one_gadget, haiti-hash, zsteg
 ```
+
+### BloodHound CE
+
+`bloodhound-cli` is installed to `~/tools/bloodhound/`. It isn't started during
+install (it pulls ~1 GB of images and prints a one-time admin password):
+
+```bash
+bh-up         # first run installs + prints the admin password; later runs just start it
+bh-down       # stop the containers
+bh-resetpwd   # lost the admin password
+```
+
+UI at http://localhost:8080. Collect with `bloodhound-ce-python`, `nxc ldap ... --bloodhound`,
+or `SharpHound.exe` — the legacy `bloodhound-python` format does not import into CE.
 
 ### Windows Binaries
 
@@ -129,16 +153,18 @@ Pre-downloaded to `~/tools/windows/`:
 
 | Binary | Purpose |
 |--------|---------|
-| SharpHound.exe | BloodHound collector |
-| Seatbelt.exe | Windows enumeration |
-| Rubeus.exe | Kerberos abuse toolkit |
+| SharpHound.exe | BloodHound CE collector (SpecterOps release) |
+| Seatbelt.exe | Windows enumeration (SharpCollection build) |
+| Rubeus.exe | Kerberos abuse toolkit (SharpCollection build) |
 | PowerView.ps1 | AD enumeration |
 | Certify.exe | ADCS certificate exploitation (our Certify-2.0 fork) |
 | PrintSpoofer64.exe | Printer spooler token impersonation |
 | GodPotato-NET4.exe | Potato-family token impersonation |
 | SharpDPAPI.exe | DPAPI credential extraction |
 | mimikatz.exe | Credential extraction |
+| RunasCs.exe | Run processes as another user with known creds |
 | chisel.exe | TCP/UDP tunnel (Windows client) |
+| ligolo-agent.exe | ligolo-ng agent for Windows targets |
 | nc.exe | Netcat for Windows |
 
 ### Quick-Access Scripts
@@ -149,31 +175,34 @@ Downloaded to `~/tools/scripts/`:
 |--------|---------|
 | linpeas.sh | Linux privilege escalation scanner |
 | winpeas.exe | Windows privilege escalation scanner |
-| penelope.py | Advanced reverse shell handler |
 | pspy64 | Linux process monitor without root |
-| stegseek | Fast steghide bruteforcer |
-| rustscan | Ultra-fast port scanner |
-| feroxbuster | Recursive web content discovery |
+| chisel | chisel Linux binary to upload to targets |
+
+Installed system-wide from GitHub releases (or the distro package when available):
+`stegseek`, `rustscan`, `feroxbuster`, `pwndbg` (official installer).
+
+### Pivoting: ligolo-ng
+
+`~/tools/ligolo-ng/` holds the proxy plus `agent` (Linux) and `agent.exe` (Windows)
+from the latest release. `ligolo` starts the proxy with a self-signed cert.
 
 ### Repositories
 
 Auto-cloned to `~/tools/repos/`:
 
 ```
-SecLists              # Comprehensive wordlist collection
-penelope              # Reverse shell handler
+SecLists              # -> /usr/share/seclists when the distro package exists, otherwise a clone
 PayloadsAllTheThings  # Payload reference
 Responder             # LLMNR/NBT-NS/mDNS poisoner
-enum4linux-ng         # SMB/LDAP enumeration
 PEASS-ng              # Source for linpeas/winpeas updates
-pwndbg                # GDB enhanced features for binary exploitation
 PKINITtools           # Kerberos PKINIT + AD CS relaying, UnPAC-the-hash
+gMSADumper            # gMSA password dumping
 ```
 
 ### Wordlists
 
 * **SecLists** — complete collection (symlinked to `~/wordlists/SecLists`)
-* **rockyou.txt** — extracted and ready at `~/wordlists/rockyou.txt`
+* **rockyou.txt** — extracted and ready at `~/wordlists/rockyou.txt` (from the `wordlists` package, or SecLists' copy)
 
 ---
 
@@ -181,7 +210,9 @@ PKINITtools           # Kerberos PKINIT + AD CS relaying, UnPAC-the-hash
 
 ### Impacket Shortcuts
 
-No more `impacket-` prefix:
+No more `impacket-` prefix. Works with either the distro's `impacket-*` scripts or
+the pipx install's `*.py` scripts. Samba's `smbclient` is no longer shadowed; use
+`impacket-smbclient` for impacket's.
 
 ```bash
 secretsdump             # impacket-secretsdump
@@ -192,7 +223,6 @@ wmiexec                 # impacket-wmiexec
 dcomexec                # impacket-dcomexec
 atexec                  # impacket-atexec
 smbexec                 # impacket-smbexec
-smbclient               # impacket-smbclient
 smbserver               # impacket-smbserver
 GetADUsers              # impacket-GetADUsers
 GetADComputers          # impacket-GetADComputers
@@ -208,14 +238,16 @@ samrdump                # impacket-samrdump
 ### Tool Shortcuts
 
 ```bash
-responder               # Responder.py from ~/tools/repos/
-enum4linux-ng           # enum4linux-ng.py
+responder               # sudo Responder.py from ~/tools/repos/
 gettgtpkinit            # PKINITtools/gettgtpkinit.py
 getnthash               # PKINITtools/getnthash.py
-penelope                # ~/tools/scripts/penelope.py
+gMSADumper              # gMSADumper/gMSADumper.py
 linpeas                 # ~/tools/scripts/linpeas.sh
 winpeas                 # ~/tools/scripts/winpeas.exe
-john                    # /usr/sbin/john (mapped to PATH)
+ligolo                  # ligolo-ng proxy (-selfcert)
+bh-up / bh-down         # BloodHound CE
+serve [port]            # HTTP server; upserve [port] adds an upload endpoint
+clocksync <dc-ip>       # fix Kerberos clock skew (pauses chrony); clockrestore undoes it
 ```
 
 ### HTB Workflow
@@ -495,7 +527,19 @@ ShellShock won't reinstall what's already there:
 
 ## Changelog
 
-### Unreleased
+### Unreleased — tool stack modernization (Dec 2026)
+* Go: installs the latest stable release (was pinned to EOL 1.23.3) and upgrades older installs; current nuclei/httpx need Go 1.26+
+* Python: CLI tools (NetExec, impacket, Certipy, bloodyAD, mitm6, etc.) moved to pipx; global pip is for importable libraries only. Legacy global installs are removed. Fixed the idempotency check that reinstalled PyJWT/bs4/dotenv/etc. every run
+* BloodHound: `bloodhound` (legacy collector) → `bloodhound-ce`; SharpHound from SpecterOps (repo moved); added `bloodhound-cli` + `bh-up`/`bh-down`
+* ligolo-ng from release binaries (proxy + Linux/Windows agents) instead of `go install` (which produced a binary named `proxy`)
+* pwndbg via the official installer (standalone `pwndbg` command); `gdb` keeps GEF. The old setup.sh ran as root and configured root's gdb
+* rustscan fixed (2.4.x releases ship zips, not a bare .deb); SecLists no longer duplicated (distro package preferred over clone); rockyou fallback from SecLists
+* GhostPack binaries from SharpCollection (stale mirror kept as fallback); added RunasCs
+* Claude Code via the native installer instead of `npm -g`
+* Added: krb5-user, faketime, ntpdate (`clocksync`), xfreerdp, jq, cewl, pngcheck, docker-compose, evil-winrm-py, powerview.py, git-dumper, arjun, uploadserver (`upserve`), volatility3, zsteg, gmpy2, z3-solver
+* Dropped: open-interpreter (no release since Oct 2024), dirb and wfuzz (unmaintained; ffuf/feroxbuster/gobuster cover them)
+* Fixes: `serve` alias overrode the `serve <port>` function; `smbclient` alias shadowed Samba; script died under `set -u` when run directly as root; tools-update.sh exited after its first repo (`((x++))` under `set -e`) and its Go list drifted from install.sh — it now reads `~/.config/shellshock/go-tools.list` and also upgrades pipx tools, gems and pwndbg
+* Desktop (Parrot 7 defaults to KDE): KDE/SDDM is only removed after a MATE session and LightDM are installed and LightDM is set as the display manager; otherwise KDE is left in place
 * Added transparent whole-disk encryption support: `autoinstall/preseed-luks.cfg` for guided encrypted-LVM partitioning at OS-install time (passphrase deliberately left interactive, not preseeded, since this repo is public)
 * `install.sh` (Phase 4) now detects an existing LUKS/dm-crypt layout; if none is found, `~/engagements` falls back to a gocryptfs-encrypted vault instead of staying plaintext, with ciphertext in `~/.engagements.cipher`
 * Added `unlock-engagements` / `lock-engagements` shell functions; `htb-new`, `htb`, and `htb-list` auto-detect whether a fallback vault exists and refuse to run while it's locked — no-op (zero friction) when whole-disk encryption already covers it
@@ -555,12 +599,11 @@ Claude Code is Anthropic's AI CLI for software engineering and automation, runni
 
 ### Installation
 
-ShellShock now installs Claude Code automatically. Manual install:
+ShellShock installs Claude Code automatically with Anthropic's native installer
+(per-user, auto-updating). Manual install, as your normal user:
 
 ```bash
-npm install -g @anthropic-ai/claude-code
-# or
-curl -fsSL https://claude.ai/install.sh | sh
+curl -fsSL https://claude.ai/install.sh | bash
 ```
 
 ### Settings

@@ -40,7 +40,7 @@ pymod() {
     else fail "$1 (python) not importable"; fi
 }
 pipx_pkg() {
-    if pipx list 2>/dev/null | grep -q "$1"; then pass "$1 (pipx)"
+    if pipx list --short 2>/dev/null | awk '{print tolower($1)}' | grep -qx "${1,,}"; then pass "$1 (pipx)"
     else fail "$1 (pipx) not installed"; fi
 }
 gem_pkg() {
@@ -62,9 +62,9 @@ section "Phase 3 — Core Packages"
 for p in curl wget git vim tmux unzip p7zip-full build-essential gcc make cmake \
           python3 python3-pip pipx ruby ruby-dev \
           nmap masscan socat tcpdump wireshark tshark ldap-utils openvpn \
-          nikto wfuzz sqlmap whatweb \
+          nikto sqlmap whatweb cewl jq krb5-user faketime \
           gdb patchelf nasm mingw-w64 osslsigncode \
-          binwalk steghide foremost \
+          binwalk steghide foremost pngcheck \
           john hashcat hydra \
           enum4linux smbmap nbtscan \
           metasploit-framework exploitdb \
@@ -75,6 +75,8 @@ done
 cmd dig      # dnsutils / bind9-dnsutils
 cmd nslookup # dnsutils / bind9-dnsutils
 cmd exiftool # libimage-exiftool-perl
+{ command -v xfreerdp || command -v xfreerdp3; } &>/dev/null && pass "xfreerdp" || fail "xfreerdp/xfreerdp3 not in PATH"
+cmd ntpdate  # ntpsec-ntpdate / ntpdate
 # nodejs/npm may come from nodesource (not debian repos) — check binary
 cmd node; cmd npm
 # docker may be installed as docker-ce rather than docker.io
@@ -84,6 +86,8 @@ command -v docker &>/dev/null && pass "docker" || pkg docker.io
 section "Phase 5 — Go"
 if [[ -f /usr/local/go/bin/go ]]; then
     pass "Go installed: $(/usr/local/go/bin/go version 2>/dev/null)"
+    GO_MINOR=$(/usr/local/go/bin/go env GOVERSION 2>/dev/null | sed -E 's/^go1\.([0-9]+).*/\1/')
+    [[ "${GO_MINOR:-0}" -ge 26 ]] || warn "Go is older than 1.26 — nuclei/httpx need newer; re-run install.sh to upgrade"
 else
     fail "Go not found at /usr/local/go/bin/go"
 fi
@@ -101,39 +105,42 @@ fi
 
 # ── PHASE 7: PYTHON TOOLS ─────────────────────────────────────────────────────
 section "Phase 7 — Python Tools"
-for m in impacket bloodhound bloodyAD mitm6 pwn Crypto scapy \
+for m in impacket minikerberos ldap3 pwn Crypto gmpy2 z3 scapy \
           flask paramiko jwt requests bs4 lxml OpenSSL \
           dotenv mcp playwright; do
     pymod "$m"
 done
 cmd nxc; cmd netexec
-pipx_pkg certipy-ad
-pipx_pkg ldapdomaindump
-pipx_pkg sprayhound
-pipx_pkg ROPgadget
-pipx_pkg ropper
-# crackmapexec superseded by nxc — not checked
+for p in netexec impacket certipy-ad bloodyad bloodhound-ce ldapdomaindump sprayhound \
+         mitm6 coercer donpapi pypykatz powerview evil-winrm-py enum4linux-ng \
+         penelope-shell-handler uploadserver git-dumper arjun ropgadget ropper volatility3; do
+    pipx_pkg "$p"
+done
+cmd bloodhound-ce-python; cmd certipy; cmd penelope; cmd enum4linux-ng; cmd vol
+# crackmapexec superseded by nxc; open-interpreter dropped — not checked
 
-# gMSADumper (cloned, not pip)
+# Cloned helper repos (run with system python + global impacket)
 dir "$HOME/tools/repos/gMSADumper" "gMSADumper repo"
-cmd gMSADumper
+dir "$HOME/tools/repos/PKINITtools" "PKINITtools repo"
 
 # ── PHASE 8: RUBY TOOLS ───────────────────────────────────────────────────────
 section "Phase 8 — Ruby Tools"
 gem_pkg evil-winrm
 gem_pkg one_gadget
 gem_pkg haiti-hash
+gem_pkg zsteg
 
 # ── PHASE 9: GO SECURITY TOOLS ───────────────────────────────────────────────
 section "Phase 9 — Go Security Tools"
 gobin httpx; gobin subfinder; gobin dnsx; gobin nuclei; gobin ffuf
 gobin gobuster; gobin kerbrute; gobin chisel; gobin interactsh-client
 gobin katana; gobin naabu; gobin gf; gobin anew
-gobin "ligolo-ng" "proxy"  # installs as 'proxy' binary
+[[ -f "$HOME/.config/shellshock/go-tools.list" ]] && pass "go-tools.list manifest (used by tools-update.sh)" \
+    || warn "~/.config/shellshock/go-tools.list missing — re-run install.sh"
 
 # ── PHASE 10: REPOS, WORDLISTS & SCRIPTS ─────────────────────────────────────
 section "Phase 10 — Repos"
-for r in SecLists penelope PayloadsAllTheThings Responder enum4linux-ng pwndbg; do
+for r in SecLists PayloadsAllTheThings Responder PEASS-ng; do
     dir "$HOME/tools/repos/$r" "$r"
 done
 
@@ -149,19 +156,27 @@ done
 section "Phase 10 — Quick-Access Scripts"
 file "$HOME/tools/scripts/linpeas.sh"   "linpeas.sh"
 file "$HOME/tools/scripts/winpeas.exe"  "winpeas.exe"
-file "$HOME/tools/scripts/penelope.py"  "penelope.py"
 file "$HOME/tools/scripts/pspy64"       "pspy64"
+file "$HOME/tools/scripts/chisel"       "chisel (linux target binary)"
 cmd stegseek
 cmd feroxbuster
-command -v rustscan &>/dev/null && pass "rustscan" || warn "rustscan not in PATH (no prebuilt releases currently — install via cargo if needed)"
+cmd rustscan
+
+section "Phase 10 — Pivoting & BloodHound CE"
+file "$HOME/tools/ligolo-ng/proxy"     "ligolo-ng proxy"
+file "$HOME/tools/ligolo-ng/agent"     "ligolo-ng agent (linux)"
+file "$HOME/tools/ligolo-ng/agent.exe" "ligolo-ng agent (windows)"
+file "$HOME/tools/bloodhound/bloodhound-cli" "bloodhound-cli"
+command -v docker &>/dev/null && { docker compose version &>/dev/null || command -v docker-compose &>/dev/null; } \
+    && pass "docker compose available" || warn "docker compose not available — BloodHound CE (bh-up) needs it"
 
 # ── PHASE 10.5: BINARY EXPLOITATION ──────────────────────────────────────────
 section "Phase 10.5 — Binary Exploitation"
-dir "$HOME/tools/repos/pwndbg" "pwndbg repo"
-if [[ -f "$HOME/.gdbinit" ]] && grep -q "pwndbg\|gef" "$HOME/.gdbinit" 2>/dev/null; then
-    pass ".gdbinit configured (pwndbg or gef)"
+cmd pwndbg
+if [[ -f "$HOME/.gdbinit" ]] && grep -q "gef" "$HOME/.gdbinit" 2>/dev/null; then
+    pass ".gdbinit loads GEF"
 else
-    warn ".gdbinit not configured — pwndbg/gef may not auto-load"
+    warn ".gdbinit not configured — GEF won't auto-load in gdb"
 fi
 [[ -f "$HOME/.gdbinit-gef.py" ]] && pass "gef downloaded" || warn "gef not downloaded (~/.gdbinit-gef.py missing)"
 
@@ -179,6 +194,8 @@ file "$WIN/SharpDPAPI.exe"      "SharpDPAPI.exe"
 file "$WIN/mimikatz.exe"        "mimikatz.exe"
 file "$WIN/chisel.exe"          "chisel.exe"
 file "$WIN/nc.exe"              "nc.exe"
+file "$WIN/RunasCs.exe"         "RunasCs.exe"
+file "$WIN/ligolo-agent.exe"    "ligolo-agent.exe"
 
 # ── PHASE 12: CUSTOM ENVIRONMENT ─────────────────────────────────────────────
 section "Phase 12 — Custom Environment"
@@ -197,8 +214,8 @@ fi
 # ── PHASE 16: CLAUDE CODE ─────────────────────────────────────────────────────
 section "Phase 16 — Claude Code"
 cmd claude
-[[ -f "$HOME/Desktop/CLAUDE.md" ]] && pass "CLAUDE.md present" \
-    || warn "CLAUDE.md missing from ~/Desktop"
+[[ -f "$HOME/CLAUDE.md" ]] && pass "CLAUDE.md present" \
+    || warn "CLAUDE.md missing from ~"
 
 # ── SUMMARY ──────────────────────────────────────────────────────────────────
 TOTAL=$((PASS + FAIL + WARN))
