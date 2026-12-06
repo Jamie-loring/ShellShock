@@ -2,6 +2,29 @@
 # ShellShock Bootstrap Audit
 # Mirrors install.sh phases — validates the install is intact.
 # Read-only. Does not modify anything.
+#
+# Usage: audit.sh [--deep]
+#   --deep  also launch every tool (proves it runs, not just that a file exists)
+#           and report tools installed more than once (apt vs pipx vs go vs
+#           release binary), which copy wins on PATH, and the apt version it
+#           shadows — i.e. what install.sh could stop installing.
+# Run as your normal user, not with sudo (pipx/go tools live in your home).
+
+DEEP=false
+for arg in "$@"; do
+    case "$arg" in
+        --deep|-d) DEEP=true ;;
+        -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "Unknown option: $arg (try --help)"; exit 2 ;;
+    esac
+done
+
+# Same PATH order as an interactive ShellShock shell, even if run from a bare one
+for d in "$HOME/.local/bin" "$HOME/go/bin" /usr/local/go/bin; do
+    [[ ":$PATH:" == *":$d:"* ]] || PATH="$d:$PATH"
+done
+export PATH
+[[ $EUID -eq 0 ]] && echo -e "\033[1;33m[!] Running as root — pipx/go checks will look in /root. Run as your normal user.\033[0m"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -216,6 +239,168 @@ section "Phase 16 — Claude Code"
 cmd claude
 [[ -f "$HOME/CLAUDE.md" ]] && pass "CLAUDE.md present" \
     || warn "CLAUDE.md missing from ~"
+
+# ── DEEP MODE: LAUNCH CHECKS + DUPLICATE REPORT ──────────────────────────────
+if $DEEP; then
+
+# Where a binary came from, judged by its path (and dpkg for system paths)
+source_of() {
+    local path="$1" real pkg
+    real=$(readlink -f "$path" 2>/dev/null || echo "$path")
+    case "$real" in
+        "$HOME"/.local/share/pipx/*|"$HOME"/.local/pipx/*) echo "pipx" ;;
+        "$HOME"/go/bin/*)                                   echo "go install" ;;
+        "$HOME"/.local/share/claude/*)                      echo "native installer" ;;
+        "$HOME"/.local/bin/*)                               echo "pip --user" ;;
+        /usr/local/go/*|/usr/local/go[0-9]*/*)               echo "go tarball" ;;
+        /usr/local/*)
+            if head -c 64 "$real" 2>/dev/null | grep -q python; then echo "pip (global)"; else echo "release binary"; fi ;;
+        *)
+            pkg=$(dpkg -S "$real" 2>/dev/null | head -n1 | cut -d: -f1)
+            [[ -z "$pkg" ]] && pkg=$(dpkg -S "$path" 2>/dev/null | head -n1 | cut -d: -f1)
+            if [[ -n "$pkg" ]]; then echo "apt:$pkg $(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null)"
+            else echo "unknown"; fi ;;
+    esac
+}
+
+# First line of a tool's version/help output, with ANSI codes and blank lines stripped
+first_line() {
+    sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -v '^[[:space:]]*$' | grep -viE '^(\[|_|\||/|\\|-{3,}|={3,})' | head -n1 | cut -c1-70
+}
+
+# probe <command> <args...> — run it, pass if it launches cleanly
+LAUNCH_FAILS=()
+probe() {
+    local bin="$1"; shift
+    if ! command -v "$bin" &>/dev/null; then
+        warn "$bin — not installed (skipped)"
+        return
+    fi
+    local out rc
+    out=$(timeout 20 "$bin" "$@" 2>&1 </dev/null); rc=$?
+    if [[ $rc -eq 124 ]]; then
+        warn "$bin — timed out after 20s"
+    elif [[ $rc -eq 126 || $rc -eq 127 ]] \
+      || grep -qE 'Traceback \(most recent|ModuleNotFoundError|ImportError|error while loading shared libraries|cannot execute|Exec format error|LoadError|cannot load such file|GLIBC_[0-9.]+. not found|bad interpreter' <<< "$out"; then
+        fail "$bin — broken: $(grep -m1 -E 'Error|error|not found|cannot' <<< "$out" | cut -c1-90)"
+        LAUNCH_FAILS+=("$bin")
+    else
+        pass "$bin — $(first_line <<< "$out")"
+    fi
+}
+
+section "Deep — Launch checks"
+# Active Directory
+probe nxc --version
+probe secretsdump.py -h
+probe certipy -h
+probe bloodyAD -h
+probe bloodhound-ce-python -h
+probe ldapdomaindump -h
+probe mitm6 -h
+probe coercer -h
+probe donpapi -h
+probe pypykatz -h
+probe powerview -h
+probe evil-winrm-py --version
+probe evil-winrm --version
+probe enum4linux-ng -h
+probe kerbrute version
+probe sprayhound -h
+# Network / pivoting
+probe nmap --version
+probe rustscan --version
+probe naabu -version
+probe chisel --version
+probe ligolo-proxy -h
+probe "$HOME/tools/bloodhound/bloodhound-cli" help
+if command -v xfreerdp3 &>/dev/null; then probe xfreerdp3 --version; else probe xfreerdp /version; fi
+# Web
+probe httpx -version
+probe nuclei -version
+probe ffuf -V
+probe gobuster version
+probe feroxbuster --version
+probe katana -version
+probe subfinder -version
+probe dnsx -version
+probe interactsh-client -version
+probe sqlmap --version
+probe git-dumper -h
+probe arjun -h
+# Shells / transfer
+probe penelope -h
+probe uploadserver -h
+# Pwn / RE / forensics / cracking
+probe gdb --version
+probe pwndbg --version
+probe ROPgadget --version
+probe ropper --version
+probe one_gadget --version
+probe vol -h
+probe stegseek --version
+probe zsteg --help
+probe haiti --version
+probe hashcat --version
+probe john --list=build-info
+# Platform
+probe go version
+probe claude --version
+probe docker --version
+
+section "Deep — Duplicate installs (same command, several copies)"
+DUP_COUNT=0
+TRIM=()
+for bin in nxc netexec NetExec certipy bloodyAD ldapdomaindump mitm6 coercer donpapi pypykatz \
+           powerview evil-winrm evil-winrm-py enum4linux-ng penelope uploadserver git-dumper arjun \
+           ROPgadget ropper vol chisel kerbrute httpx nuclei ffuf gobuster feroxbuster katana \
+           subfinder dnsx naabu interactsh-client rustscan stegseek pwndbg gdb go claude \
+           secretsdump.py GetUserSPNs.py getTGT.py ntlmrelayx.py; do
+    # De-dupe by resolved path: /bin and /usr/bin are the same dir on merged-/usr systems
+    mapfile -t copies < <(type -a -P "$bin" 2>/dev/null | while read -r p; do
+        printf '%s\t%s\n' "$(readlink -f "$p")" "$p"; done | awk -F'\t' '!seen[$1]++ {print $2}')
+    (( ${#copies[@]} > 1 )) || continue
+    DUP_COUNT=$((DUP_COUNT + 1))
+    warn "$bin — ${#copies[@]} copies:"
+    winner_src=""
+    for i in "${!copies[@]}"; do
+        src=$(source_of "${copies[$i]}")
+        if [[ $i -eq 0 ]]; then
+            winner_src="$src"
+            echo -e "      ${GREEN}▶ ${copies[$i]}${NC}  ($src)  ← runs"
+        else
+            echo -e "        ${copies[$i]}  ($src)  ← shadowed"
+            [[ "$src" == apt:* ]] && TRIM+=("$bin: Parrot ships ${src#apt:}; ShellShock's ${winner_src} copy wins")
+        fi
+    done
+done
+(( DUP_COUNT == 0 )) && pass "No command has more than one copy on PATH"
+
+section "Deep — Same tool under different names"
+# impacket: distro scripts (impacket-X) and the pipx install (X.py) side by side
+if command -v impacket-secretsdump &>/dev/null && command -v secretsdump.py &>/dev/null; then
+    warn "impacket installed twice: $(source_of "$(command -v impacket-secretsdump)") (impacket-*) and $(source_of "$(command -v secretsdump.py)") (*.py) — aliases prefer impacket-*"
+    TRIM+=("impacket: distro impacket-scripts present; pipx impacket may be redundant (aliases use impacket-* first)")
+else
+    pass "impacket: single install"
+fi
+# Legacy BloodHound collector — its output does not import into BloodHound CE
+if command -v bloodhound-python &>/dev/null; then
+    warn "bloodhound-python (legacy collector, $(source_of "$(command -v bloodhound-python)")) is installed — its JSON won't import into BloodHound CE; use bloodhound-ce-python"
+fi
+if command -v enum4linux &>/dev/null && command -v enum4linux-ng &>/dev/null; then
+    pass "enum4linux (perl) + enum4linux-ng both present (intentional)"
+fi
+
+section "Deep — Trim candidates"
+if (( ${#TRIM[@]} == 0 )); then
+    pass "Nothing obvious to trim"
+else
+    for t in "${TRIM[@]}"; do echo -e "  ${CYAN}•${NC} $t"; done
+    echo -e "  ${CYAN}Compare versions above: if the apt one is current, install.sh can drop its own copy.${NC}"
+fi
+
+fi
 
 # ── SUMMARY ──────────────────────────────────────────────────────────────────
 TOTAL=$((PASS + FAIL + WARN))
