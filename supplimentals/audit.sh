@@ -105,6 +105,16 @@ cmd node; cmd npm
 # docker may be installed as docker-ce rather than docker.io
 command -v docker &>/dev/null && pass "docker" || pkg docker.io
 
+# ── PHASE 4: ENGAGEMENTS ENCRYPTION ───────────────────────────────────────────
+section "Phase 4 — Engagements encryption at rest"
+if lsblk -o TYPE -rn 2>/dev/null | grep -qx crypt; then
+    pass "Whole-disk encryption (LUKS) active"
+elif [[ -f "$HOME/.engagements.cipher/gocryptfs.conf" ]]; then
+    pass "gocryptfs vault initialised (~/.engagements.cipher)"
+else
+    fail "~/engagements is NOT encrypted — no LUKS and no vault. Fix: gocryptfs -init ~/.engagements.cipher"
+fi
+
 # ── PHASE 5: GO ───────────────────────────────────────────────────────────────
 section "Phase 5 — Go"
 if [[ -f /usr/local/go/bin/go ]]; then

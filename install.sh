@@ -584,7 +584,7 @@ log_section "Phase 3: Installing Core Packages"
 
 CORE_PACKAGES=(
     # Essential
-    "curl" "wget" "git" "vim" "nano" "unzip" "p7zip-full" "software-properties-common"
+    "curl" "wget" "git" "vim" "nano" "unzip" "p7zip-full"
     "apt-transport-https" "ca-certificates" "gnupg" "lsb-release" "jq"
     "pass" "gocryptfs"
 
@@ -606,7 +606,7 @@ CORE_PACKAGES=(
 
     # Network tools
     "nmap" "masscan" "netcat-traditional" "socat" "tcpdump" "wireshark" "tshark"
-    "dnsutils" "whois" "ldap-utils" "openssl" "openvpn"
+    "bind9-dnsutils" "whois" "ldap-utils" "openssl" "openvpn"
 
     # Kerberos client + clock-skew fixes (KRB_AP_ERR_SKEW on AD boxes)
     "krb5-user" "faketime"
@@ -624,7 +624,7 @@ CORE_PACKAGES=(
     "gdb" "gdbserver" "ltrace" "strace" "patchelf" "nasm"
 
     # Forensics & steganography
-    "binwalk" "steghide" "exiftool" "foremost" "pngcheck"
+    "binwalk" "steghide" "libimage-exiftool-perl" "foremost" "pngcheck"
 
     # Cross-compilation (Windows exploits)
     "mingw-w64"
@@ -755,6 +755,7 @@ log_success "Set ownership of $USER_HOME to $USERNAME"
 # when whole-disk encryption already has it covered.
 ENGAGEMENTS_CIPHER="$USER_HOME/.engagements.cipher"
 
+VAULT_OK=false
 if lsblk -o TYPE -rn 2>/dev/null | grep -qx crypt; then
     FDE_ACTIVE=true
     log_success "Whole-disk encryption (LUKS/dm-crypt) detected — engagements/ is already covered, skipping per-directory vault"
@@ -773,11 +774,23 @@ else
         log_info "Setting up encrypted vault for engagement data (gocryptfs)"
         echo -e "${YELLOW}Engagement data (loot, creds, hashes) will be encrypted at rest.${NC}"
         echo -e "${YELLOW}Choose a vault passphrase now — you'll re-enter it each session via 'unlock-engagements'.${NC}"
-        if sudo -u "$USERNAME" gocryptfs -init "$ENGAGEMENTS_CIPHER"; then
-            log_success "Initialized encrypted engagements vault at $ENGAGEMENTS_CIPHER"
-        else
-            log_error "gocryptfs -init failed — engagements/ will remain UNENCRYPTED. Run 'gocryptfs -init ~/.engagements.cipher' manually to fix."
-        fi
+        # Earlier `read -n 1` prompts leave the Enter keypress in the input
+        # buffer, which gocryptfs then read as an empty passphrase. Drain it,
+        # read from the real terminal, and retry instead of silently moving on.
+        while read -r -t 0.1 -n 10000 _discard; do :; done < /dev/tty 2>/dev/null || true
+        for attempt in 1 2 3; do
+            if sudo -u "$USERNAME" gocryptfs -init "$ENGAGEMENTS_CIPHER" < /dev/tty; then
+                log_success "Initialized encrypted engagements vault at $ENGAGEMENTS_CIPHER"
+                break
+            fi
+            log_warn "Vault setup failed (attempt $attempt/3) — passphrase must be non-empty and entered twice identically"
+        done
+    fi
+    if [[ -f "$ENGAGEMENTS_CIPHER/gocryptfs.conf" ]]; then
+        VAULT_OK=true
+    else
+        VAULT_OK=false
+        log_error "Engagements vault NOT created — ~/engagements is UNENCRYPTED. Fix later with: gocryptfs -init ~/.engagements.cipher"
     fi
 fi
 
@@ -1129,7 +1142,9 @@ if command_exists pipx; then
         "sprayhound"
         "mitm6"
         "coercer"                        # PetitPotam/DFSCoerce/PrinterBug in one tool
-        "donpapi"                        # domain-wide DPAPI secret harvesting
+        # DonPAPI's PyPI release (2.0.1, 2024) pins impacket<0.12 / old lxml that
+        # won't build on Python 3.13 — install from git; `nxc smb ... --dpapi` covers it if this fails
+        "donpapi|git+https://github.com/login-securite/DonPAPI"
         "pypykatz"                       # pure-Python mimikatz: parse lsass dumps offline
         "powerview"                      # powerview.py — PowerView from Linux over LDAP
         "evil-winrm-py"                  # Python WinRM shell: NTLM/PtH/Kerberos, more stable than the gem
@@ -1265,6 +1280,25 @@ chown -R "$USERNAME":"$USERNAME" "$SHELLSHOCK_CONF"
 # Older ShellShock versions built ligolo-ng's proxy via go install as ~/go/bin/proxy
 [[ -f "$USER_HOME/go/bin/proxy" ]] && rm -f "$USER_HOME/go/bin/proxy" && log_info "Removed legacy ~/go/bin/proxy (ligolo-ng now installed from releases)"
 
+# Linking nuclei/httpx with parallel jobs can need >4 GB; on small VMs the
+# linker got OOM-killed ("link: signal: killed"). Build one package at a time
+# and add a temporary swapfile when RAM is tight and there's no swap.
+MEM_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
+GO_BUILD_ENV=""
+TEMP_SWAP=""
+if (( MEM_KB < 8000000 )); then
+    GO_BUILD_ENV="GOFLAGS=-p=1"
+    if [[ -z "$(swapon --noheadings 2>/dev/null)" ]]; then
+        TEMP_SWAP=/swapfile.shellshock
+        log_info "Low RAM ($((MEM_KB / 1024)) MB) and no swap — adding a temporary 4 GB swapfile for Go builds"
+        if fallocate -l 4G "$TEMP_SWAP" 2>/dev/null || dd if=/dev/zero of="$TEMP_SWAP" bs=1M count=4096 status=none; then
+            chmod 600 "$TEMP_SWAP" && mkswap "$TEMP_SWAP" >/dev/null && swapon "$TEMP_SWAP" || { rm -f "$TEMP_SWAP"; TEMP_SWAP=""; }
+        else
+            TEMP_SWAP=""
+        fi
+    fi
+fi
+
 log_info "Installing Go tools (this may take a while)..."
 for tool_name in "${!GO_TOOLS[@]}"; do
     tool_path="${GO_TOOLS[$tool_name]}"
@@ -1272,13 +1306,17 @@ for tool_name in "${!GO_TOOLS[@]}"; do
         log_skip "$tool_name already installed"
     else
         log_info "Installing $tool_name..."
-        if as_user "export PATH=/usr/local/go/bin:\$HOME/go/bin:\$PATH && go install $tool_path" 2>&1 | tee -a "$LOG_FILE"; then
+        if as_user "export PATH=/usr/local/go/bin:\$HOME/go/bin:\$PATH $GO_BUILD_ENV && go install $tool_path" 2>&1 | tee -a "$LOG_FILE"; then
             log_success "$tool_name installed"
         else
             log_warn "Failed to install $tool_name"
         fi
     fi
 done
+
+if [[ -n "$TEMP_SWAP" ]]; then
+    swapoff "$TEMP_SWAP" 2>/dev/null && rm -f "$TEMP_SWAP" && log_info "Removed temporary swapfile"
+fi
 
 # ============================================
 # PHASE 10: REPOSITORIES, WORDLISTS & QUICK ACCESS
@@ -1411,8 +1449,6 @@ else
     done
     [[ -x "$LIGOLO_DIR/proxy" ]] && ln -sfn "$LIGOLO_DIR/proxy" /usr/local/bin/ligolo-proxy && log_success "ligolo-ng installed (ligolo-proxy; agents in ~/tools/ligolo-ng)"
 fi
-# ligolo's TUN interface setup needs CAP_NET_ADMIN — grant it so the proxy runs without sudo
-[[ -x "$LIGOLO_DIR/proxy" ]] && setcap cap_net_admin+ep "$LIGOLO_DIR/proxy" 2>/dev/null || true
 
 # chisel — Linux binary to upload to targets (the local one comes from go install)
 if [[ ! -s "$SCRIPTS_DIR/chisel" ]]; then
@@ -1427,7 +1463,7 @@ fi
 # stegseek — fast steghide bruteforcer (unmaintained since 2021 but still the best at its job)
 if ! command_exists stegseek; then
     log_info "Downloading stegseek..."
-    if gh_release_download "RickdeJager/stegseek" "amd64\\.deb$" /tmp/stegseek.deb; then
+    if gh_release_download "RickdeJager/stegseek" "stegseek.*\\.deb$" /tmp/stegseek.deb; then
         apt-get install "${APT_OPTS[@]}" /tmp/stegseek.deb 2>&1 | tee -a "$LOG_FILE" \
             && log_success "stegseek installed" || log_warn "stegseek .deb failed to install (dependency mismatch on this distro?)"
         rm -f /tmp/stegseek.deb
@@ -1486,6 +1522,14 @@ else
 fi
 
 chown -R "$USERNAME":"$USERNAME" "$SCRIPTS_DIR" "$LIGOLO_DIR" "$BH_DIR"
+
+# ligolo's TUN setup needs CAP_NET_ADMIN. Must run AFTER the chown above —
+# changing a file's owner clears its capabilities.
+if [[ -x "$LIGOLO_DIR/proxy" ]]; then
+    setcap cap_net_admin+ep "$LIGOLO_DIR/proxy" 2>/dev/null \
+        && log_success "ligolo-ng proxy granted cap_net_admin (no sudo needed)" \
+        || log_warn "setcap on ligolo proxy failed — run it with sudo"
+fi
 
 # ============================================
 # PHASE 10.5: BINARY EXPLOITATION SETUP
@@ -1586,11 +1630,17 @@ fetch_win PowerView.ps1 "https://raw.githubusercontent.com/PowerShellMafia/Power
 # nc.exe — Netcat for Windows
 fetch_win nc.exe "https://github.com/int0x33/nc.exe/raw/master/nc64.exe"
 
-# chisel.exe — TCP/UDP tunnel for Windows targets
+# chisel.exe — TCP/UDP tunnel for Windows targets (release ships .zip now, .gz before)
 if [[ ! -s chisel.exe ]]; then
-    if gh_release_download "jpillora/chisel" "windows_amd64\\.gz$" /tmp/chisel_win.gz; then
-        gunzip -c /tmp/chisel_win.gz > chisel.exe 2>/dev/null || true
-        rm -f /tmp/chisel_win.gz
+    if gh_release_download "jpillora/chisel" "windows_amd64\\.(zip|gz)$" /tmp/chisel_win.pkg; then
+        if unzip -tq /tmp/chisel_win.pkg &>/dev/null; then
+            unzip -q -o -j /tmp/chisel_win.pkg '*.exe' -d /tmp/chisel_win_x 2>/dev/null \
+                && mv -f /tmp/chisel_win_x/*.exe chisel.exe 2>/dev/null || true
+            rm -rf /tmp/chisel_win_x
+        else
+            gunzip -c /tmp/chisel_win.pkg > chisel.exe 2>/dev/null || true
+        fi
+        rm -f /tmp/chisel_win.pkg
         [[ -s chisel.exe ]] && log_success "chisel.exe downloaded" || { rm -f chisel.exe; log_warn "chisel.exe extraction failed"; }
     fi
 else
@@ -1730,15 +1780,31 @@ _engagements_vault_exists() {
     [[ -f "$HTB_ENGAGEMENTS_CIPHER/gocryptfs.conf" ]]
 }
 
+_engagements_fde() {
+    lsblk -o TYPE -rn 2>/dev/null | grep -qx crypt
+}
+
+# "No vault" only means "fine" when whole-disk encryption is actually on.
+# Otherwise warn loudly every time — don't let a failed vault setup hide.
 _engagements_ready() {
-    ! _engagements_vault_exists || mountpoint -q "$HTB_ENGAGEMENTS"
+    if _engagements_vault_exists; then
+        mountpoint -q "$HTB_ENGAGEMENTS"
+        return
+    fi
+    _engagements_fde || echo -e "\033[0;31m[!] ~/engagements is NOT encrypted (no whole-disk encryption, no vault). Fix: gocryptfs -init ~/.engagements.cipher\033[0m" >&2
+    return 0
 }
 
 # Unlock the encrypted engagements vault (prompts for passphrase); no-op if
 # this system relies on whole-disk encryption instead
 unlock-engagements() {
     if ! _engagements_vault_exists; then
-        echo "No per-directory vault on this system (already whole-disk encrypted)."
+        if _engagements_fde; then
+            echo "No per-directory vault on this system (already whole-disk encrypted)."
+        else
+            echo "No vault and NO whole-disk encryption — ~/engagements is plaintext."
+            echo "Create the vault: gocryptfs -init ~/.engagements.cipher  (move any existing files out of ~/engagements first)"
+        fi
         return 0
     fi
     if mountpoint -q "$HTB_ENGAGEMENTS"; then
@@ -1751,7 +1817,12 @@ unlock-engagements() {
 # Lock (unmount) the encrypted engagements vault
 lock-engagements() {
     if ! _engagements_vault_exists; then
-        echo "No per-directory vault on this system (already whole-disk encrypted)."
+        if _engagements_fde; then
+            echo "No per-directory vault on this system (already whole-disk encrypted)."
+        else
+            echo "No vault and NO whole-disk encryption — ~/engagements is plaintext."
+            echo "Create the vault: gocryptfs -init ~/.engagements.cipher  (move any existing files out of ~/engagements first)"
+        fi
         return 0
     fi
     if mountpoint -q "$HTB_ENGAGEMENTS"; then
@@ -3293,8 +3364,10 @@ echo -e "  • Impacket + QoL shortcuts"
 echo -e "  • HTB workflow automation"
 if [[ "$FDE_ACTIVE" == "true" ]]; then
     echo -e "  • Encrypted-at-rest engagements (whole-disk LUKS detected)"
-else
+elif [[ "$VAULT_OK" == "true" ]]; then
     echo -e "  • Encrypted-at-rest engagements vault (gocryptfs fallback — no whole-disk encryption detected)"
+else
+    echo -e "  ${RED}• ~/engagements is NOT encrypted — vault setup failed. Run: gocryptfs -init ~/.engagements.cipher${NC}"
 fi
 echo -e "  • 70+ pentesting tools"
 echo ""
