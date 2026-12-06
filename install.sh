@@ -1652,6 +1652,10 @@ export GOROOT=/usr/local/go
 export GOPATH=$HOME/go
 export PATH=$GOROOT/bin:$GOPATH/bin:$PATH
 
+# pipx tools (nxc, certipy, impacket *.py, penelope, ...) and Claude Code live
+# in ~/.local/bin. Don't rely on `pipx ensurepath` having edited the right rc file.
+[[ ":$PATH:" == *":$HOME/.local/bin:"* ]] || export PATH="$HOME/.local/bin:$PATH"
+
 # ============================================
 # IMPACKET SHORTCUTS (no more "impacket-" prefix!)
 # ============================================
@@ -3011,11 +3015,16 @@ done
 # out from under the box unless a working MATE session and LightDM greeter are
 # installed first — otherwise the next boot has no login screen.
 mate_session_ready() {
-    [[ -f /usr/share/xsessions/mate.desktop ]] && command_exists mate-session && command_exists lightdm
+    [[ -f /usr/share/xsessions/mate.desktop ]] && command_exists mate-session \
+        && command_exists mate-settings-daemon && command_exists lightdm
 }
-if [[ ${#KDE_FOUND[@]} -gt 0 ]] && ! mate_session_ready; then
-    log_info "KDE detected — installing MATE + LightDM before removing it..."
-    apt-get install "${APT_OPTS[@]}" mate-desktop-environment-core lightdm 2>&1 | tee -a "$LOG_FILE" || true
+if [[ ${#KDE_FOUND[@]} -gt 0 ]]; then
+    # Always install the full MATE core here, even if mate-session already exists:
+    # Phase 1 only adds a handful of MATE packages, which leaves no settings
+    # daemon/schemas and no cursor theme (invisible mouse pointer).
+    log_info "KDE detected — installing full MATE core + LightDM before removing it..."
+    apt-get install "${APT_OPTS[@]}" mate-desktop-environment-core mate-settings-daemon \
+        mate-icon-theme dmz-cursor-theme lightdm 2>&1 | tee -a "$LOG_FILE" || true
     package_installed slick-greeter || package_installed lightdm-gtk-greeter \
         || apt_install_if_available lightdm-gtk-greeter || true
 fi
@@ -3024,26 +3033,56 @@ if [[ ${#KDE_FOUND[@]} -gt 0 ]] && ! mate_session_ready; then
     log_error "MATE session or LightDM still missing — NOT removing KDE (would leave no usable login screen)."
     log_warn "Install mate-desktop-environment-core + lightdm manually, then re-run to finish the switch."
 elif [[ ${#KDE_FOUND[@]} -gt 0 ]]; then
-    # Hand the display-manager role to LightDM before SDDM goes away
-    echo "/usr/sbin/lightdm" > /etc/X11/default-display-manager
-    DEBIAN_FRONTEND=noninteractive dpkg-reconfigure lightdm 2>&1 | tee -a "$LOG_FILE" || true
-    systemctl enable lightdm 2>&1 | tee -a "$LOG_FILE" || true
-    if systemctl list-unit-files display-manager.service &>/dev/null; then
-        ln -sf /lib/systemd/system/lightdm.service /etc/systemd/system/display-manager.service
-    fi
-
     log_warn "KDE/Plasma packages found, removing: ${KDE_FOUND[*]}"
     DEBIAN_FRONTEND=noninteractive apt-get purge -y "${KDE_FOUND[@]}" 2>&1 | tee -a "$LOG_FILE" || true
     log_info "KDE/Plasma removed"
-
-    # Post-check: if the greeter got removed as collateral, put it back
-    if ! command_exists lightdm; then
-        log_warn "LightDM vanished during KDE removal — reinstalling"
-        apt-get install "${APT_OPTS[@]}" lightdm lightdm-gtk-greeter 2>&1 | tee -a "$LOG_FILE" || true
-        systemctl enable lightdm 2>/dev/null || true
-    fi
 else
     log_skip "No KDE/Plasma packages found"
+fi
+
+# If LightDM got removed as KDE-purge collateral, put it back
+if [[ ${#KDE_FOUND[@]} -gt 0 ]] && ! command_exists lightdm; then
+    log_warn "LightDM missing after KDE removal — reinstalling"
+    apt-get install "${APT_OPTS[@]}" lightdm lightdm-gtk-greeter 2>&1 | tee -a "$LOG_FILE" || true
+fi
+
+# Make LightDM the display manager whenever it's installed. Done after any KDE
+# purge, unconditionally: if display-manager.service is still the SDDM alias when
+# SDDM is purged, the link dangles and the box boots to a bare tty.
+if command_exists lightdm; then
+    log_info "Setting LightDM as the display manager..."
+    if ! package_installed lightdm-gtk-greeter && ! package_installed slick-greeter \
+       && ! package_installed lightdm-settings && ! ls /usr/share/xgreeters/*.desktop &>/dev/null; then
+        apt-get install "${APT_OPTS[@]}" lightdm-gtk-greeter 2>&1 | tee -a "$LOG_FILE" || log_warn "No LightDM greeter could be installed"
+    fi
+    echo "/usr/sbin/lightdm" > /etc/X11/default-display-manager
+    echo "set shared/default-x-display-manager lightdm" | debconf-communicate &>/dev/null || true
+    for dm in sddm gdm3 plasmalogin; do
+        systemctl disable "$dm" &>/dev/null || true
+    done
+    rm -f /etc/systemd/system/display-manager.service
+    systemctl enable lightdm 2>&1 | tee -a "$LOG_FILE" || true
+    ln -sf /lib/systemd/system/lightdm.service /etc/systemd/system/display-manager.service
+    systemctl set-default graphical.target &>/dev/null || true
+    if [[ "$(readlink -f /etc/systemd/system/display-manager.service)" == */lightdm.service ]]; then
+        log_success "LightDM is the display manager"
+    else
+        log_error "display-manager.service does not point at LightDM — desktop may not start; run: sudo systemctl enable lightdm --force"
+    fi
+fi
+
+# Cursor theme: KDE's default (breeze) may be gone and MATE's own theme dir can
+# lack cursors, which leaves an invisible pointer. Point the system default at
+# DMZ-White when MATE's theme has no cursors.
+if [[ ! -d /usr/share/icons/mate/cursors ]]; then
+    package_installed dmz-cursor-theme || apt-get install "${APT_OPTS[@]}" dmz-cursor-theme 2>&1 | tee -a "$LOG_FILE" || true
+    if [[ -f /usr/share/icons/DMZ-White/cursor.theme ]]; then
+        update-alternatives --set x-cursor-theme /usr/share/icons/DMZ-White/cursor.theme 2>&1 | tee -a "$LOG_FILE" || true
+        # MATE reads its own setting, not the alternative — override its default too
+        printf "[org.mate.peripheral-mouse]\ncursor-theme='DMZ-White'\n" > /usr/share/glib-2.0/schemas/99_shellshock-cursor.gschema.override
+        glib-compile-schemas /usr/share/glib-2.0/schemas/ 2>&1 | tee -a "$LOG_FILE" || true
+        log_info "Default cursor theme set to DMZ-White"
+    fi
 fi
 
 # Unpin protected packages
