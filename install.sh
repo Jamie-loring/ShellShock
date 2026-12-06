@@ -3011,11 +3011,16 @@ done
 # out from under the box unless a working MATE session and LightDM greeter are
 # installed first — otherwise the next boot has no login screen.
 mate_session_ready() {
-    [[ -f /usr/share/xsessions/mate.desktop ]] && command_exists mate-session && command_exists lightdm
+    [[ -f /usr/share/xsessions/mate.desktop ]] && command_exists mate-session \
+        && command_exists mate-settings-daemon && command_exists lightdm
 }
-if [[ ${#KDE_FOUND[@]} -gt 0 ]] && ! mate_session_ready; then
-    log_info "KDE detected — installing MATE + LightDM before removing it..."
-    apt-get install "${APT_OPTS[@]}" mate-desktop-environment-core lightdm 2>&1 | tee -a "$LOG_FILE" || true
+if [[ ${#KDE_FOUND[@]} -gt 0 ]]; then
+    # Always install the full MATE core here, even if mate-session already exists:
+    # Phase 1 only adds a handful of MATE packages, which leaves no settings
+    # daemon/schemas and no cursor theme (invisible mouse pointer).
+    log_info "KDE detected — installing full MATE core + LightDM before removing it..."
+    apt-get install "${APT_OPTS[@]}" mate-desktop-environment-core mate-settings-daemon \
+        mate-icon-theme dmz-cursor-theme lightdm 2>&1 | tee -a "$LOG_FILE" || true
     package_installed slick-greeter || package_installed lightdm-gtk-greeter \
         || apt_install_if_available lightdm-gtk-greeter || true
 fi
@@ -3059,6 +3064,20 @@ if command_exists lightdm; then
         log_success "LightDM is the display manager"
     else
         log_error "display-manager.service does not point at LightDM — desktop may not start; run: sudo systemctl enable lightdm --force"
+    fi
+fi
+
+# Cursor theme: KDE's default (breeze) may be gone and MATE's own theme dir can
+# lack cursors, which leaves an invisible pointer. Point the system default at
+# DMZ-White when MATE's theme has no cursors.
+if [[ ! -d /usr/share/icons/mate/cursors ]]; then
+    package_installed dmz-cursor-theme || apt-get install "${APT_OPTS[@]}" dmz-cursor-theme 2>&1 | tee -a "$LOG_FILE" || true
+    if [[ -f /usr/share/icons/DMZ-White/cursor.theme ]]; then
+        update-alternatives --set x-cursor-theme /usr/share/icons/DMZ-White/cursor.theme 2>&1 | tee -a "$LOG_FILE" || true
+        # MATE reads its own setting, not the alternative — override its default too
+        printf "[org.mate.peripheral-mouse]\ncursor-theme='DMZ-White'\n" > /usr/share/glib-2.0/schemas/99_shellshock-cursor.gschema.override
+        glib-compile-schemas /usr/share/glib-2.0/schemas/ 2>&1 | tee -a "$LOG_FILE" || true
+        log_info "Default cursor theme set to DMZ-White"
     fi
 fi
 
